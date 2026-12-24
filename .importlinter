@@ -1,0 +1,19 @@
+[importlinter]
+root_package = keystone
+include_external_packages = False
+
+[importlinter:contract:layers]
+name = Lower layers never import higher ones; areas on one layer never import each other
+type = layers
+layers =
+    keystone.cli | keystone.testing
+    keystone.server
+    (keystone.connectors) | (keystone.improve) | (keystone.brief)
+    keystone.a2a | (keystone.standing) | (keystone.channels) | (keystone.binders) | (keystone.shares) | (keystone.notes) | (keystone.skills) | (keystone.preferences) | (keystone.notices) | (keystone.todos) | (keystone.voice) | (keystone.chat_apps) | (keystone.evals) | (keystone.observability)
+    (keystone.timetable)
+    keystone.agents
+    (keystone.computer)
+    keystone.tools | keystone.rag | keystone.mcp | keystone.sandbox | keystone.artifacts | keystone.storage | (keystone.memory) | (keystone.judges)
+    keystone.models | keystone.context | keystone.verify | keystone.documents
+    keystone.core
+exhaustive = false

@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Local state
+.env
+var/
+secrets/
+*.db
+*.sqlite3
+
+# Editors
+.idea/
+.vscode/
+.DS_Store
+
+# Docs build
+site/
+
+# What evals of the examples leave behind
+examples/**/results/
