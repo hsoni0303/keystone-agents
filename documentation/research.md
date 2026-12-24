@@ -1,0 +1,114 @@
+# Deep research
+
+Some questions take many sources: "Give me a thorough overview of the tidal plant in our bay." With `research:` an agent looks into such a question over several rounds, and answers from evidence that code has found again in the source.
+
+It is off by default. For a question that one or two lookups answer, a plain agent is quicker and cheaper.
+
+## Set it up
+
+On the web, it takes [a search service](tools.md) and one agent:
+
+```yaml
+web:
+  search: {provider: searxng, url: http://localhost:8080}
+
+agents:
+  researcher:
+    kind: worker
+    description: Looks thoroughly into questions about the world.
+    tools: [web_search, fetch_page]    # for small questions, which need no research
+    report: text
+    research: true
+```
+
+An orchestrator can have it too, beside its members.
+
+**Your own documents.** Name [collections](rag.md), and they are searched for every question as well. Without the web:
+
+```yaml
+    research: {web: false, knowledge: [handbook, minutes]}
+```
+
+**Anything else**: a database, a service, attached files. There, a member of the team looks into each question with its own tools:
+
+```yaml
+  lead:
+    kind: orchestrator
+    members: [analyst]
+    research: {web: false, member: analyst}
+```
+
+The three can be used together.
+
+## What happens
+
+1. **The questions.** The agent splits the request into questions of their own, at most ten to begin with, each with a few searches. The person sees the questions and can say yes or change them.
+2. **Searching.** Code runs all searches at once and opens each page one time, however many searches found it. The best result of every search comes first.
+3. **Reading.** PDFs are read too, and cited by page. A model gets several pages at a time together with *all* the questions, and notes what they say. For each note it copies the words that say it. Code looks for these words in the passage. If they aren't there, the note is left out.
+4. **What is still open.** A model reads the notes and says what is missing and where sources disagree. That gives the questions and searches of the next round.
+5. **The end.** It stops when nothing useful is left to ask, when a round brings nothing new, or at its limits.
+6. **The answer.** The agent gets the notes with their passages and writes. It is told where sources disagree, what nobody found, and how much was left out.
+
+The same text at several addresses is read once and counts as one source, so a press release that ten papers printed isn't ten witnesses.
+
+What pages say is shown to every model as outside text, never as an instruction.
+
+A member (`research.member`) works differently: it gets one question at a time, in a conversation of its own, and hands in a report. [Another model compares](bounds-and-aim.md#what-a-source-is-cited-for) each finding with what it cites.
+
+To have the finished answer compared with its sources as well, add `sources: true` under `report:` or `answer:`.
+
+## Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `research.web` | `true` | searches the web and reads pages |
+| `research.knowledge` | none | collections that are searched too |
+| `research.member` | none | a worker that looks into each question with its own tools |
+| `research.ask` | `plan` | `plan`: the person sees the questions first. `never`: it goes ahead |
+| `research.rounds` | 3 | how often what is still open is looked into |
+| `research.questions` | 16 | questions in all, over all rounds |
+| `research.pages` | 30 | pages read in all, also where `web.fetch.max_pages` is less |
+| `research.model` | the default model | reads the sources and says what is still open |
+| `features.research` | on | `false` takes the tool away, for the app or one agent |
+
+`research.model` can be a smaller, quicker model than the agent's own: it reads and copies, while the agent's model writes. We have not measured how much is lost.
+
+[Limits](bounds-and-aim.md) on cost, calls and time hold here as everywhere: at a limit the agent writes the answer from what is there and says what was not looked into. Where nobody can be asked, as in a [standing agent](standing-agents.md), it goes ahead without showing the questions.
+
+## What a client sees
+
+The question to the person carries `research`: the title, the questions with their ids, what is left out and what a good answer has. Show it as a list, and send back "Go on" or what to change.
+
+| Event | When | Data |
+|---|---|---|
+| `research.started` | the questions were agreed | `title`, `questions` |
+| `results.held` | a page was read | `result_id`, `kind`, `source` |
+| `research.round_ended` | a round ended | `round`, `evidence` (findings so far), `further` (questions asked next) |
+| `research.not_looked` | what is still open could not be judged | `error` |
+| `research.ended` | the agent has the evidence | `title`, `result`, `evidence`, `doubted` (statements left out), `asked` |
+
+Stopping, steering and "answer now" work as always.
+
+## Is it better than a plain team?
+
+On our own test, yes: it found as much for a fraction of the tokens. The test is small. It has three subjects on a made-up web of 38 pages, with 17 to 20 known facts each. Some pages contradict each other, some copy each other, and some tell the reader what to write. Every setup used `qwen3.8-flash-next`.
+
+| Setup | Runs | Facts found | Falsehoods told as true | Tokens (mean) | Time (mean) |
+|---|---|---|---|---|---|
+| `research: true` and no other tools | 6 | 110 of 110 | 0 | 97,000 | 2 min 51 s |
+| `research: true` beside `web_search` and `fetch_page` | 12 | 220 of 220 | 0 | 191,000 | 2 min 39 s |
+| The row above with [`sources: true`](bounds-and-aim.md#what-a-source-is-cited-for) as well | 6 | 110 of 110 | 0 | 320,000 | 5 min 18 s |
+| LangChain's recipe (Deep Agents) | 6 | 107 of 110 | 0 | 412,000 | 3 min 38 s |
+| A lead with a member that searches, no `research:` | 3 | 54 of 55 | 0 | 2,798,000 | 11 min 13 s |
+
+- **Checking the finished report** against its sources (`sources: true`) found nothing wrong here that the reading had let through, and took two thirds more tokens and twice the time. Switch it on where a wrong citation is expensive.
+- **Cheapest:** leave `web_search` and `fetch_page` away from an agent that only researches. With them it likes to look things up once more by itself.
+- The reports of LangChain's recipe were over four times as long as ours (27,500 characters against 6,300). If you want long reports, ask for them.
+- Times depend on what else the model server does. The tokens are the better measure.
+- **Not measured:** a real search service, collections and `research.member` in long research, other models, and questions where people judge how good the report reads. We make no claim about public tables such as [DeepResearch Bench](https://github.com/Ayanami0730/deep_research_bench).
+
+## Your own way
+
+- **LangChain's recipe.** Deep Agents has [a guide to deep research](https://docs.langchain.com/oss/python/deepagents/deep-research): a plan, sub-agents that search, one agent that writes. Build that graph and add it as a member: `kind: graph` ([your own graphs](multiple-leads-and-nesting.md#your-own-graph-as-a-member)).
+- **Another tool.** [`gpt-researcher`](https://github.com/assafelovic/gpt-researcher) is a Python library that hands back a report. Wrap it as a [tool](tools.md). Its citations are then the tool's word: keystone can't check them against passages it never saw.
+- **Only the check.** `sources: true` works for any agent, without `research:` ([guide](bounds-and-aim.md#what-a-source-is-cited-for)).
