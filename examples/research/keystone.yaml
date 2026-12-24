@@ -1,0 +1,54 @@
+# A researcher that answers from the web and cites its sources: web_search finds pages, fetch_page reads them (it
+# needs the web extra: pip install "keystone-agents[web]").
+#   keystone check -p examples/research
+#   keystone ask -p examples/research "How often should I descale a kettle in a hard-water area?"
+#   keystone dev -p examples/research       # for what it asks you about first: "Give me a thorough overview of how
+#                                           # cities reuse rainwater."
+#
+# web_search uses the service set up under web.search. Pick one provider and give what it needs; keys come from
+# the environment (or .env), never from this file:
+#
+#   searxng  your own SearXNG (no key):  url: http://localhost:8888   (add `json` to search.formats in its settings.yml)
+#   tavily   api_key: env:TAVILY_API_KEY
+#   brave    api_key: env:BRAVE_API_KEY
+#   exa      api_key: env:EXA_API_KEY
+#   langchain  any LangChain search tool:  tool: langchain_community.tools:DuckDuckGoSearchResults
+#
+# `fallback` lists providers tried in order when the first fails (a bad key, a timeout, a service down).
+# `options` passes extra request fields a provider takes, e.g. tavily `{search_depth: advanced}`.
+#
+# fetch_page reads public addresses a search returned, a page linked to, or the person wrote. The model can't make one
+# up; list the sites where it may under web.fetch.sites.
+version: 1
+default_model: local
+
+models:
+  local:
+    provider: openai
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+
+web:
+  search:
+    provider: env:KEYSTONE_SEARCH_PROVIDER:-searxng
+    url: env:SEARXNG_URL:-http://localhost:8888
+    max_results: 5
+    # api_key: env:TAVILY_API_KEY      # with provider tavily, brave or exa
+    # fallback:
+    #   - provider: brave
+    #     api_key: env:BRAVE_API_KEY
+  # fetch:
+  #   sites: [en.wikipedia.org]
+
+entry: [researcher]
+
+agents:
+  researcher:
+    kind: worker
+    description: Answers everyday questions from the web, citing the pages it used.
+    tools: [web_search, fetch_page, calculate, query]
+    # for what takes many sources ("Give me a thorough overview of ..."): it shows you its questions first, then looks
+    # into them round after round. A small question is still answered with a search or two.
+    research: true

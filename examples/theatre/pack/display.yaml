@@ -1,0 +1,4 @@
+locale: en
+currency: {code: GBP, symbol: "£"}
+date_format: "%a %d %b"
+timezone: Europe/London

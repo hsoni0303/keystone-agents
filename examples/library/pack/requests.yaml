@@ -1,0 +1,23 @@
+# What agents may draft for a person to send, and who approves it. Nobody can approve a request of their own, and no
+# agent can send or approve one.
+kinds:
+  purchase:
+    label: Purchase of titles
+    about: asking for copies to be bought            # when an agent drafts one
+    fields:                                          # what the request says once
+      branch: {label: For branch, names: branches, required: false}   # a code of the list in data_rules.yaml
+    lines:                                           # what each line of its list says
+      title: {label: Title}
+      copies: {label: Copies to buy, type: number, unit: count, above: 0, at_most: 20, total: true}
+      waiting: {label: Readers waiting, type: number, unit: count, required: false}
+    approvers: {roles: [head_librarian]}
+    record: {label: Order number}                    # what is written down once it was ordered
+    outcome:                                         # and whether it helped, which code finds out by itself
+      tool: waiting_list
+      rows: rows
+      match: {title: title}                          # the row of the tool's list, by a field of the line
+      figure: waiting
+      label: Readers waiting
+      better: lower
+      after_days: 30
+      absent: 0                                      # a title nobody waits for is not in the list

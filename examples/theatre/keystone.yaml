@@ -1,0 +1,60 @@
+# The front desk of a small theatre, The Lantern: what is on and how it sells, the house rules, and refunds that a
+# manager approves. The guide's page "One use case from start to finish" builds this project step by step and says why
+# each part is there.
+#   keystone check -p examples/theatre
+#   keystone knowledge update -p examples/theatre      # read the house rules; again after they change
+#   keystone ask -p examples/theatre "Which performance in the next two weeks sells worst?"
+#   keystone ask -p examples/theatre "Can I bring a baby to The Paper Whale, and how many seats are left?"
+#   keystone ask -p examples/theatre "L-4519 can't come any more. Ask for their money back."
+#   keystone eval run examples/theatre/lantern_evals/cases.yaml -p examples/theatre
+version: 1
+packs: [pack]                     # what the theatre's words and figures mean
+default_model: main
+
+models:
+  main:
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+    context_tokens: 100000         # how much one prompt may hold; what your model server allows
+
+tools:                            # plain Python functions that return JSON
+  performances: {import: "lantern:performances"}
+  booking: {import: "lantern:booking"}
+
+knowledge:
+  house_rules:
+    about: Refunds and exchanges, getting in, children, access, food and drink.
+    sources: [house]              # found by their words; add `embeddings:` to find them by meaning too
+
+entry: [front_desk]               # whom people talk to
+
+agents:
+  front_desk:
+    kind: orchestrator
+    description: Answers the theatre's staff about performances, bookings and house rules, and prepares refunds.
+    prompt: Somebody stands at the desk and waits. Answer in two to four sentences, without sections, and leave out
+      what wasn't asked. Before a refund, look up the rule and count the hours until the performance. Draft one only
+      when the rule gives money back; else say what the rule gives instead.
+    answer: {parts: [tables]}   # no points, sections or lists of figures
+    members: [box_office, house]
+    tools: [draft_request, make_artifact, propose_standing_agent]
+
+  box_office:
+    kind: worker
+    description: What is on and when, how each performance sells, and what is in a booking.
+    tools: [performances, booking, query, calculate]
+
+  house:
+    kind: worker
+    description: The house rules, from the theatre's own documents.
+    knowledge: [house_rules]
+
+artifacts:
+  brand: {name: The Lantern}
+
+storage:
+  url: env:KEYSTONE_DATABASE_URL:-      # chats, requests and standing agents outlive the process when it is set
+
+evals: {results: lantern_evals/results}

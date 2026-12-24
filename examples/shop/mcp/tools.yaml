@@ -1,0 +1,34 @@
+# The shop API as an MCP server: what its OpenAPI contract can't say about exposing it to agents.
+#
+#   keystone mcp serve examples/shop/mcp --port 8765        # serves http://127.0.0.1:8765/mcp
+#
+# One tool is made per safe operation, named from its path (GET /sales-by-store -> sales_by_store). Tool names
+# match the entries in packs/shop/dictionary.yaml, so their figures get the pack's units and meanings.
+
+service: shop
+openapi: openapi.json                # the contract, exported from shop_api/app.py (a test keeps it in step)
+base_url: http://127.0.0.1:9180      # where the API runs; `keystone mcp serve --base-url` overrides it
+
+# Which tools each scope holds. An agent connects with `mcp: {server: shop, scopes: [sales]}` and sees, and may
+# call, only those tools.
+scopes:
+  sales: [sales_by_store, top_products]
+  service: [support_tickets, returns_by_product]
+
+# Risk levels. Only `read` (every GET, by default) and declared `simulation` operations become tools. Other
+# methods are `write` by default and never offered; `destructive` is said out loud here so nobody adds it by mistake.
+risk:
+  destructive: ["DELETE *"]
+
+# Lists are cut by the server: it asks the API for one row more than it shows, so the agent always knows whether
+# a list is whole. `limit_param` is the API's own name for "how many rows".
+paging:
+  limit_param: limit
+  default: 10
+
+# Extra facts per tool, carried to the agent in the tool's `_meta`.
+tools:
+  sales_by_store: {kind: rows}
+  top_products: {kind: rows}
+  support_tickets: {kind: rows}
+  returns_by_product: {kind: rows}

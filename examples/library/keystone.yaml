@@ -1,0 +1,159 @@
+# A librarian that hands over files (charts, diagrams, a PDF and Word report, an Excel workbook, slides, a CSV, small web
+# apps, and a calendar file, which is a kind of this project's own), and drafts purchases that a person sends and the
+# head librarian approves (pip install "keystone-agents[artifacts]").
+#   keystone check -p examples/library
+#   keystone ask -p examples/library "Chart the loans of each branch."
+#   keystone ask -p examples/library "Draw how a loan goes from request to return."
+#   keystone ask -p examples/library "Show me in a picture who reports to whom."
+#   keystone ask -p examples/library "Write a one-page report for the board on how the branches did this year."
+#   keystone ask -p examples/library "Give me the events of the coming weeks as a calendar file."
+#   keystone ask -p examples/library "Ask to buy two more copies of each title that more than five readers wait for."
+#   keystone dev -p examples/library     # for what it asks you about: "By busy branches I mean those with more than
+#                                        # 40,000 loans. Which are they?" It asks whether to remember that.
+#
+# The model never writes a file, a figure or a row. It writes what goes where, by reference to what the tools returned;
+# code checks that, fills it in, makes the files and measures them. They are kept under artifacts.dir, one folder per
+# chat, and `keystone ask` prints where.
+#
+# A purchase is only a draft until a person sends it. With `keystone serve`, they do that with POST /requests/{id}/send,
+# and somebody with the role head_librarian decides on it: pack/requests.yaml says so. Set KEYSTONE_DATABASE_URL to keep
+# drafts and decisions after the process ends.
+#
+# With `keystone serve` the librarian also works by itself, when asked to: "Check every Monday morning how many loans are
+# overdue, and tell me when it changed." It proposes that, the person confirms it (POST /standing/{id}/confirm), and
+# what it has to say comes to GET /standing/news.
+#
+# And it can start longer work in a chat of its own: "Look into the loans of each branch in a separate chat, and keep
+# them under a channel Branches." It asks before it makes the channel; the chats come with GET /channels/{id}/threads.
+#
+# Each person has a to-do list that the librarian can write on: "Put 'order chairs for the poetry evening' on my list for
+# Friday." Only the person says what is done. GET /todos is the list; GET /waiting is everything that waits for them.
+#
+# It hears and reads aloud where KEYSTONE_SPEECH_BASE_URL names a server with Qwen3-ASR and Qwen3-TTS (pip install
+# "keystone-agents[voice]"): POST /speech/transcribe, then ask with forwardedProps {"spoken": true}, then
+# GET /threads/{id}/messages/last/speech?short=true. A voice is a folder with a clip of it:
+# voices/ada/{clip.wav, clip.txt, ATTRIBUTION}.
+# There it also takes calls: POST /calls gives a ticket, and the WebSocket /calls/line takes what a microphone hears.
+# And it can be asked from Telegram where KEYSTONE_TELEGRAM_TOKEN has a bot's token: POST /chat-apps/telegram/code gives
+# a code to send to the bot, and from then on it answers there as it does here.
+#
+# "Give loan L-2207 two more weeks" waits for the person's yes. Who doesn't want to be asked each time says so once:
+# POST /rules {"tool": "extend_loan", "may": "allow", "where": {"weeks": 2}}; "ask" and "never" are rules too.
+#
+# library_evals/cases.yaml says what it must get right: keystone eval run examples/library/library_evals/cases.yaml
+# -p examples/library asks each of its questions three times and checks the answers.
+version: 1
+packs: [pack]
+default_model: local
+
+models:
+  local:
+    provider: openai
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+
+artifacts:
+  brand: {name: City Library, footer: "City Library, figures for internal use"}
+  theme: {accent: "#0b6e4f"}
+  # browser: docker     # opens each small web app before it is handed over (`keystone computer build` makes the image)
+  kinds:
+    app: {}               # small web apps, off without this line: "a page where I can pick a branch and see its loans"
+    calendar: {import: "library_tools.calendar:Calendar"}
+    # slides: {enabled: false}      # a kind agents may not make
+
+storage:
+  url: env:KEYSTONE_DATABASE_URL:-
+
+memory:                       # what the librarian remembers of each person, theirs to see and delete
+  profile: {every: 3}         # learned from their own questions, once three have gathered
+  # confirm: own_words        # ask only about what they did not say themselves (default: always ask)
+
+tools:
+  branch_figures: {import: "library_tools:branch_figures"}
+  monthly_loans: {import: "library_tools:monthly_loans"}
+  events: {import: "library_tools:events"}
+  waiting_list: {import: "library_tools:waiting_list"}
+  overdue_loans: {import: "library_tools:overdue_loans"}
+  staff: {import: "library_tools:staff"}
+  lending_rules: {import: "library_tools:lending_rules"}
+  extend_loan: {import: "library_tools:extend_loan"}      # changes something, so it waits for a yes
+
+# How agents that run by themselves work here; every setting has a default.
+standing: {min_minutes: 60}
+
+# Chats of their own, and the channels they stand in.
+channels: {open_threads: allow, open_channels: ask, threads_per_question: 5}
+
+# How a person wants some work done, written once: POST /skills, POST /threads/{id}/skill from a chat, or say "do it
+# like this every time" and agree to what the agent wrote down.
+skills: {}
+
+# Notes a person keeps: POST /notes, or of an answer POST /threads/{id}/messages/{answer id}/note, with what it rests on
+# and its day. "What did I note about the poetry evening?" has the librarian read them.
+notes: {}
+
+# What a person sets for themselves: PATCH /preferences {"values": {"language": "nl", "branch": "Harbour"}}. The librarian
+# answers by what `apply` names and is told of fields with `told`; the rest is kept for the app.
+preferences:
+  apply: [language, timezone]
+  fields:
+    branch: {type: choice, options: [Old Town, Harbour, Station, Riverside, Hill Road], told: true,
+             about: the branch they go to}
+
+# What happened while a person was away (GET /notices): a question that ended, a request to decide on, what standing
+# agents found. deliver: {impl: pkg.mod:make} sends each to your own push or mail. A head librarian who leaves a
+# request undecided for two days is reminded on a working morning, three times at most about one request.
+notices:
+  remind: {after_days: 2, most: 3}
+
+# A short message a day for who asks for one: PATCH /brief {"at": "07:30"}. What waits, what is due, what happened, and a
+# question of this project's own, answered by the librarian and left out while its figures are those of the last one.
+brief:
+  own:
+    overdue: {title: Overdue loans, ask: "How many loans are overdue in all, and at which branch most?", only_changed: true}
+
+# People find their chats by what was said in them: GET /threads?search=poetry
+server:
+  search_chats: true
+  # limits: {requests_per_minute: 240, runs_at_once: 4}     # for each person; default: any number
+
+# A chat shared to be read (POST /threads/{id}/shares gives a link's key): a copy that ends by itself.
+shares: {days: 14}            # open_to: anyone      # default: only people signed in here
+
+# What people think of the answers (PUT /threads/{id}/answers/{answer id}/feedback; GET /review for the head librarian),
+# and two judges that grade a share of them while the server has nothing better to do.
+observability:
+  feedback: {readers: [head_librarian]}
+  judges: {rules: [faithful, judges/plain_words.md]}
+  # metrics: {}                                    # GET /metrics for Prometheus (pip install "keystone-agents[observability]")
+  # traces: {endpoint: "http://localhost:4318"}    # one trace a question, to any OpenTelemetry collector
+  # logs: {}                                       # JSON lines, each with its run, chat and agent
+
+# People may have standing rules, and may let these tools run without being asked each time.
+approvals: {may_allow: [extend_loan]}
+
+# Evals: a model grades what code can't, and labels.yaml holds what people said of the same answers.
+evals: {labels: library_evals/labels.yaml, results: library_evals/results}
+
+voice:
+  stt: {provider: qwen, base_url: "env:KEYSTONE_SPEECH_BASE_URL:-", model: qwen3-asr}
+  tts: {provider: qwen, base_url: "env:KEYSTONE_SPEECH_BASE_URL:-", model: qwen3-tts-base,
+        voices: "env:KEYSTONE_SPEECH_VOICES:-voices"}
+  answers: {tools_off: [make_artifact]}      # for a spoken question; ask in writing for a file
+  calls: {}                                  # talk with it, and interrupt it: POST /calls, then the WebSocket it names
+
+chat_apps:
+  apps:
+    telegram: {token: "env:KEYSTONE_TELEGRAM_TOKEN:-"}
+
+entry: [librarian]
+
+agents:
+  librarian:
+    kind: worker
+    description: Keeps the figures and the programme of a city library.
+    tools: [branch_figures, monthly_loans, events, waiting_list, overdue_loans, staff, lending_rules, extend_loan, query,
+            calculate, make_artifact, draft_request, propose_standing_agent, open_thread, open_channel,
+            add_todo, todos, report_todo, change_todo, read_notes, skill, keep_skill]

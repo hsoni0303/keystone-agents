@@ -1,0 +1,33 @@
+# Master lists: the codes the shop's data uses, and their names.
+#
+# The `resolve` tool matches what a person typed ("the north shop") to candidate codes in a list, and never picks
+# one when several fit. The `labels` tool turns codes into names. Agents name a list by its key (`store`).
+masters:
+  store:
+    N01: North
+    S01: South
+    E01: East
+  channel:
+    WEB: Website
+    APP: Mobile app
+    INS: In store
+  ticket_category:
+    BIL: Billing
+    RET: Returns and refunds
+    ACC: Account and login
+    PRD: Product questions
+
+# Rules per data column, by its name in any tool's data: its type, what an empty value means, and placeholder dates
+# that mean "no date" (they are read as empty). `type: code` keeps a code that looks like a number from being added up.
+# `names` says which master list a column's codes come from: every table the agents make then has the name beside the
+# code, so an answer can say "North" and not "N01".
+columns:
+  store: { names: store }
+  channel: { names: channel }
+  closed_at:
+    type: date
+    null_means: the ticket is still open
+    sentinel_dates: ["1900-01-01"]
+  satisfaction:
+    type: number
+    null_means: the customer did not answer the survey

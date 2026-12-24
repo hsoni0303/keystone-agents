@@ -1,0 +1,73 @@
+# The data dictionary: what each field the shop's tools return means, and its unit.
+#
+# Entries are keyed by tool name (as in examples/shop/keystone.yaml), then by field. A field inside a list is
+# written `list.field`: `rows.revenue` is the `revenue` of each row in `rows`.
+#
+# Units make figures right: code formats them ("money:USD" shows 18420.0 as $18,420) and refuses to mix them
+# (dollars can't be added to counts). Units: money:<currency>, count, percent, points, ratio, days, quantity:<word>,
+# date, datetime, number, text. An unknown unit is an error in `keystone check`.
+#
+#   purpose     one line on what the tool is for; `find_measure` searches it too
+#   fields      meaning and unit per field; `find_measure` searches these meanings
+#   lists       what one row of a list is, and its key field: `find_measure` finds a measure by its breakdown
+#   period      the period the figures cover: `from` and `to` name the fields (or arguments) with its dates, here
+#               fields of the same names; where a tool gives no dates, `over` says it in words. The answer states it
+#               (see ../README.md, "The period a figure covers")
+#   subject     the arguments that say which thing or period the figures are about. When a follow-up reads the same
+#               measure with another of the other arguments, the answer has to say it counts something else
+#   reconciles  a list's column that must add up to a total; checked in every answer that cites both
+#               (see ../README.md, "Checking totals")
+
+tools:
+  sales_by_store:
+    purpose: Revenue and orders per store for a period.
+    period: [{from: from, to: to}]
+    subject: [period]
+    fields:
+      rows.revenue: {meaning: revenue in the period, unit: "money:USD"}
+      rows.orders: {meaning: orders placed in the period, unit: count}
+      total_revenue: {meaning: revenue across all stores, unit: "money:USD"}
+      total_orders: {meaning: orders across all stores, unit: count}
+    lists:
+      rows: {row: one store, key: store}
+    reconciles:
+      - {sum: rows.revenue, equals: total_revenue}
+      - {sum: rows.orders, equals: total_orders}
+
+  top_products:
+    purpose: Best-selling products by revenue.
+    period: [{from: from, to: to}]
+    fields:
+      rows.revenue: {meaning: revenue in the period, unit: "money:USD"}
+      rows.units: {meaning: units sold, unit: count}
+    lists:
+      rows: {row: one product, key: sku}
+
+  support_tickets:
+    purpose: Support tickets opened and closed per category, with response time and satisfaction.
+    period: [{from: from, to: to}]
+    subject: [period]
+    fields:
+      rows.opened: {meaning: tickets opened in the period, unit: count}
+      rows.closed: {meaning: tickets closed in the period, unit: count}
+      rows.first_response_hours: {meaning: median hours to the first reply, unit: "quantity:hours"}
+      rows.satisfaction: {meaning: share of surveyed customers who were satisfied, unit: percent}
+      total_opened: {meaning: tickets opened across all categories, unit: count}
+      total_closed: {meaning: tickets closed across all categories, unit: count}
+    lists:
+      rows: {row: one ticket category, key: category}
+    reconciles:
+      - {sum: rows.opened, equals: total_opened}
+      - {sum: rows.closed, equals: total_closed}
+
+  returns_by_product:
+    purpose: Units returned and refunds paid per product, with the most common reason.
+    period: [{from: from, to: to}]
+    fields:
+      rows.returned_units: {meaning: units returned in the period, unit: count}
+      rows.refunded: {meaning: money refunded in the period, unit: "money:USD"}
+      total_refunded: {meaning: money refunded across all products, unit: "money:USD"}
+    lists:
+      rows: {row: one product, key: sku}
+    reconciles:
+      - {sum: rows.refunded, equals: total_refunded}

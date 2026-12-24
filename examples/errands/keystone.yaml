@@ -1,0 +1,40 @@
+# An assistant with a computer of its own, for errands on websites and small jobs with files: "find out when the
+# swimming pool opens on Sunday", "fill in the form for the hall and let me read it before you send it".
+#   keystone computer build                   # once: the computer's image, about 2 GB to fetch (needs Docker)
+#   keystone check -p examples/errands
+#   keystone ask -p examples/errands --user ana "What is on the front page of example.com?"
+#   keystone serve -p examples/errands --port 8080   # to watch the screen, take over, type a password past the agent
+#
+# Each person gets a computer of their own. It stays, with its files and sign-ins, until DELETE /computer. An agent has
+# only the parts it asks for with `computer:`; one without it has no computer at all.
+version: 1
+default_model: local
+
+models:
+  local:
+    provider: openai
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+
+computer:
+  # sites: [city.example]       # the only sites the browser reaches (default: any on the public internet)
+  # act_on: [city.example]      # where it may type and click without asking first
+  # terminal_sites: [pypi.org, files.pythonhosted.org]   # what commands reach (default: nothing)
+  idle_minutes: 20
+  # A server of yours instead of a container, made ready with what `keystone computer setup` prints:
+  # machine: ssh
+  # ssh: {servers: [agent-1.example], key: /etc/keystone/id_ed25519}
+
+entry: [helper]
+
+agents:
+  helper:
+    kind: worker
+    description: Does errands on websites and small jobs with files, on a computer of its own.
+    computer: [browser, terminal]   # `screen` as well, for programs that are no web page
+    ask_user: true
+    prompt: |
+      You do errands for one person on your own computer. Use the browser for websites and the terminal for files and
+      sums. Say where each fact comes from. When something only the person can do is needed, hand the computer over.

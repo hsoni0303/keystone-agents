@@ -1,0 +1,45 @@
+# A planner that fills a festival's volunteer rota. No filter or sum can do that: `data_task` has code written for it and
+# runs that code in a sandbox (pip install "keystone-agents[sandbox]"; Docker or Podman on this machine).
+#   keystone sandbox build            # once: the image the code runs in
+#   keystone check -p examples/rota
+#   keystone ask -p examples/rota "Fill every shift, meeting as many wishes as you can. Who works when?"
+#
+# The code has no network and sees only the lists the agent names. Its answer is held like any other result, and code
+# checks it: the shape and units asked for, whole lists, no figure of its own. What fails that is marked unverified in
+# the answer.
+version: 1
+default_model: local
+
+models:
+  local:
+    provider: openai
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+
+sandbox:
+  max_running: 4            # sandboxes at once; the next task waits its turn
+  # ready: 1                # one stands started, so that a task waits for none (about 60 MB of memory each)
+  profiles:
+    code: {cpus: 2, memory_mb: 2048, timeout_s: 600}   # timeout_s: how long one task may take in all
+  data_task:
+    step_s: 60              # time for one block of its code
+  # docker:
+  #   runtime: runsc        # gVisor: a second kernel between the code and this machine
+  # places:                 # a second machine takes the work while the first one's Docker fails
+  #   - {name: here}
+  #   - {name: hall, docker: {host: "ssh://festival@hall"}, max_running: 2}
+
+tools:
+  shifts: {import: "rota_tools:shifts"}
+  volunteers: {import: "rota_tools:volunteers"}
+  wishes: {import: "rota_tools:wishes"}
+
+entry: [planner]
+
+agents:
+  planner:
+    kind: worker
+    description: Plans the festival's volunteer rota from the lists of shifts, volunteers and wishes.
+    tools: [shifts, volunteers, wishes, data_task, query, calculate]

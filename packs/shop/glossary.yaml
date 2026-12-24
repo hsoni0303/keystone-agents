@@ -1,0 +1,35 @@
+# Words with a set meaning in this shop.
+#
+# When a question uses a term, or one of the words under `also`, its meaning is put beside the question, and agents
+# can look terms up with the `define` tool. Agents also see the list of term names in their instructions.
+#
+#   term          the word itself (required)
+#   means         what it means here, in one sentence (required)
+#   also          other words people use for the same thing
+#   misread       the usual wrong reading; the agent is warned against it
+#   two_meanings  true when the word is ambiguous; the agent must say which reading it took
+
+terms:
+  - term: revenue
+    also: [sales, takings, turnover]
+    means: value of orders placed in the period, after discounts and before tax
+    misread: profit (revenue is before costs)
+
+  - term: basket
+    also: [order size, average order value]
+    means: revenue divided by orders, for the same stores and period
+    two_meanings: true           # people also say "basket" for the items in one order
+
+  - term: first response time
+    also: [response time, time to first reply]
+    means: hours from a ticket being opened to the first reply from a person (automatic replies do not count)
+
+  - term: satisfaction
+    also: [CSAT, happy customers]
+    means: share of customers answering the after-ticket survey who chose satisfied or very satisfied
+    misread: share of all customers (only those who answered the survey count)
+
+  - term: return rate
+    also: [returns share]
+    means: units returned divided by units sold, for the same products and period
+    two_meanings: true           # per product, or for the whole shop

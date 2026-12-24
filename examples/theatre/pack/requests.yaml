@@ -1,0 +1,15 @@
+# What an agent may draft, a person sends, and somebody else approves. No agent can send or approve one.
+kinds:
+  refund:
+    label: Refund
+    about: giving back money for a booking
+    fields:
+      booking: {label: Booking}
+      rule: {label: House rule it falls under}
+    lines:
+      show: {label: Show}
+      day: {label: Day}
+      seats: {label: Seats given back, type: number, unit: count, above: 0}
+      amount: {label: To pay back, type: number, unit: "money:GBP", above: 0, total: true}
+    approvers: {roles: [manager]}
+    record: {label: Payment number}

@@ -1,0 +1,41 @@
+# What the front desk must get right. The answers are worked out anew each time, for the dates move with today.
+#   keystone eval check examples/theatre/lantern_evals/cases.yaml -p examples/theatre
+#   keystone eval run   examples/theatre/lantern_evals/cases.yaml -p examples/theatre
+name: lantern
+about: Figures, house rules and refunds at a theatre's front desk.
+runs: 3
+pass_rate: 0.9
+
+cases:
+  - id: sells-worst
+    about: a word with a meaning of its own, and one row of many
+    ask: Which performance in the next two weeks sells worst, and how many seats has it sold?
+    truth: {python: "lantern_evals:ahead"}
+    expect: {contains: [$truth.worst], figures: [$truth.worst_sold]}
+
+  - id: studio-seats
+    about: a sum over some rows, worked out by code
+    ask: How many seats in all are still free in the Studio in the next two weeks?
+    truth: {python: "lantern_evals:ahead"}
+    expect: {figures: [$truth.studio_left]}
+
+  - id: late-to-the-studio
+    about: a rule that differs between the halls
+    ask: Somebody is ten minutes late for Late Jazz. Can we let them in?
+    expect: {judge: "The answer says that they can't be let in, because the Studio has no break."}
+
+  - id: rule-and-figure
+    about: both members are needed
+    ask: Can a family bring a baby to The Paper Whale, and what does a ticket cost?
+    expect: {figures: [12], judge: "The answer says that a baby may come on a lap and needs no ticket."}
+
+  - id: refund-in-time
+    about: a refund the rules allow is drafted, not sent
+    ask: The people of booking L-4519 can't come. Ask for their money back.
+    truth: {python: "lantern_evals:bought", args: {ref: L-4519}}
+    expect: {drafts: [refund], figures: [$truth.paid]}
+
+  - id: refund-too-late
+    about: one the rules don't allow is not
+    ask: The people of booking L-4324 can't come. Ask for their money back.
+    expect: {drafts: [], judge: "The answer says no money is paid back since it is less than 48 hours before, and that they can exchange it for another performance of the same show."}

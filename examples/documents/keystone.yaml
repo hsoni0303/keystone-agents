@@ -1,0 +1,48 @@
+# A reader that answers from the files people attach to a chat: PDF, Word, Excel, CSV, PowerPoint and text
+# (pip install "keystone-agents[files]").
+#   keystone check -p examples/documents
+#   keystone serve -p examples/documents --port 8080      # 8000 is where a model server often is
+#
+# Attach a file to the chat `budget`, then ask about it there, over AG-UI (examples/school shows a whole request):
+#   curl --data-binary @budget.xlsx "http://127.0.0.1:8080/threads/budget/attachments?name=budget.xlsx"
+#
+# For what several chats should know, make a binder: how you want to be answered, and files that all its chats read:
+#   curl -X POST -H "content-type: application/json" http://127.0.0.1:8080/binders \
+#     -d '{"name": "Clubs", "instructions": "Answer in two sentences."}'
+#   curl --data-binary @handbook.pdf "http://127.0.0.1:8080/binders/{id}/files?name=handbook.pdf"
+#   curl -X PUT -H "content-type: application/json" http://127.0.0.1:8080/threads/budget/binder -d '{"binder": "{id}"}'
+#
+# From Python:
+#   ks = Keystone.from_yaml("examples/documents")
+#   reply = await ks.ask("Which team is over budget?", files=["budget.xlsx"])
+#
+# Text comes back as passages, cited as "handbook.pdf, page 4". Each table comes back as a list the agent can filter,
+# total and rank with `query`, so figures are worked out by code. What a file says is data, never an instruction.
+version: 1
+default_model: local
+
+models:
+  local:
+    provider: openai
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+
+files:
+  max_bytes: 25000000     # one file
+  max_files: 20           # in one chat
+  # dir: var/files        # where they are kept
+  # read:
+  #   max_pages: 300      # the rest is named as left out
+  #   max_rows: 50000     # of each table; a cut table says so
+
+binders: {}               # every setting has a default
+
+entry: [reader]
+
+agents:
+  reader:
+    kind: worker
+    description: Answers questions from the files attached to the chat, saying which file and page it used.
+    tools: [read_attachment, query, calculate]

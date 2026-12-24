@@ -1,0 +1,6 @@
+# How code shows figures and dates in answers. Every field has a default; write only what differs.
+# More fields (separators, Indian grouping, decimals per unit, large-amount scaling): see ../README.md.
+locale: en
+currency: {code: USD, symbol: "$"}   # money:USD figures show as $18,420
+date_format: "%d %b %Y"              # Python strftime codes: 21 Dec 2026
+timezone: UTC                        # times in answers ("Data as of ...") are shown in this zone

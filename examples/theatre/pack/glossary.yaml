@@ -1,0 +1,10 @@
+# Words with a set meaning here. When a question uses one, its meaning is put beside the question.
+terms:
+  - term: sells worst
+    also: [worst seller, sells badly, weakest]
+    means: the smallest share of the hall's seats sold, free tickets not counted
+    misread: the least money (the Studio is small and cheap, so it always brings less)
+
+  - term: full
+    also: [how full, sold out]
+    means: seats sold and given away, as a share of the seats in the hall

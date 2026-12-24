@@ -1,0 +1,2 @@
+masters:
+  branches: {HB: Harbour, OT: Old Town, RS: Riverside, HR: Hill Road, ST: Station}

@@ -1,0 +1,51 @@
+# A small shop's assistant, made of a team: `shop_lead` talks to the person and hands each part of a question to the
+# member whose data it is, `sales` or `service`.
+#   keystone check -p examples/shop
+#   keystone ask -p examples/shop "What was revenue by store this week?"
+#   keystone ask -p examples/shop "How did revenue and customer satisfaction change since last week?"
+#   keystone dev -p examples/shop                    # ask in the terminal; edits are read between questions
+#
+# What the shop's words and figures mean stands in a pack, packs/shop: "revenue" is before tax there, and in dollars.
+# The tools are plain Python functions that return JSON (shop_tools/data.py). keystone.mcp.yaml beside this file is the
+# same team with its data read from an MCP server.
+version: 1
+default_model: local
+
+models:
+  local:
+    provider: openai
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+
+packs: [../../packs/shop]
+entry: [shop_lead]
+
+tools:
+  sales_by_store: {import: "shop_tools.data:sales_by_store", kind: rows}
+  top_products: {import: "shop_tools.data:top_products", kind: rows}
+  support_tickets: {import: "shop_tools.data:support_tickets", kind: rows}
+  returns_by_product: {import: "shop_tools.data:returns_by_product", kind: rows}
+
+agents:
+  shop_lead:
+    kind: orchestrator
+    description: Answers questions about the shop's sales, products, customer service and returns.
+    members: [sales, service]
+    prompt: Answer first, in two to five sentences, then a table where stores, products or weeks are compared. Leave out
+      what wasn't asked.
+    answer: {parts: [tables]}   # no sections or lists of figures
+
+  sales:
+    kind: worker
+    description: Revenue and orders by store and week, and the best-selling products.
+    tools: [sales_by_store, top_products, calculate, query]
+    definitions: [Sales]
+
+  service:
+    kind: worker
+    description: Support tickets by category (volume, first response time, satisfaction), and returns and refunds
+      by product.
+    tools: [support_tickets, returns_by_product, calculate, query, make_list]
+    definitions: [Service, Returns]

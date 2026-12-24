@@ -1,0 +1,50 @@
+# The shop example with its data read through MCP instead of Python tools: the same team and pack, but each member
+# connects to the shop's MCP server and sees only its own scope's tools. No tool code lives in this project.
+#
+# Run it with three processes (from the repository root):
+#   uvicorn shop_api.app:app --app-dir examples/shop --port 9180     # the shop's HTTP API
+#   keystone mcp serve examples/shop/mcp --port 8765                 # the API as an MCP server
+#   keystone dev -p examples/shop/keystone.mcp.yaml                  # ask the team
+version: 1
+default_model: local
+
+models:
+  local:
+    provider: openai
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+
+packs: [../../packs/shop]
+entry: [shop_lead]
+
+mcp:
+  shop:
+    url: env:KEYSTONE_SHOP_MCP_URL:-http://127.0.0.1:8765/mcp
+    trusted: true           # our own server: believe what it says about its tools, and send it the asking person's
+                            # own token, so the API applies their rights
+
+agents:
+  shop_lead:
+    kind: orchestrator
+    description: Answers questions about the shop's sales, products, customer service and returns.
+    members: [sales, service]
+    prompt: Answer first, in two to five sentences, then a table where stores, products or weeks are compared. Leave out
+      what wasn't asked.
+    answer: {parts: [tables]}   # no sections or lists of figures
+
+  sales:
+    kind: worker
+    description: Revenue and orders by store and week, and the best-selling products.
+    mcp: {server: shop, scopes: [sales]}
+    tools: [calculate, query]
+    definitions: [Sales]
+
+  service:
+    kind: worker
+    description: Support tickets by category (volume, first response time, satisfaction), and returns and refunds
+      by product.
+    mcp: {server: shop, scopes: [service]}
+    tools: [calculate, query, make_list]
+    definitions: [Service, Returns]

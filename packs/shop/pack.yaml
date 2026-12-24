@@ -1,0 +1,6 @@
+# The pack's manifest: the only file a pack must have. See ../README.md for every file a pack can hold.
+name: shop                 # how projects refer to this pack
+version: 0.1.0
+keystone: ">=0.1"          # keystone versions this pack works with
+description: A neutral example domain, a small shop with stores, products, orders, customer service and returns.
+entry: [shop_lead]         # the agent people talk to first (defined in examples/shop/keystone.yaml)

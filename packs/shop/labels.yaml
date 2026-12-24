@@ -1,0 +1,12 @@
+# Names people see instead of internal ones.
+agents:                      # used: the server lists each agent under this name
+  shop_lead: Shop assistant
+  sales: Sales
+  service: Customer service
+columns:                     # headings and names of codes in the tables of an answer
+  store:
+    label: Store
+    values: {N01: North, S01: South, E01: East}
+  category:
+    label: Ticket category
+    values: {BIL: Billing, RET: Returns and refunds, ACC: Account and login, PRD: Product questions}

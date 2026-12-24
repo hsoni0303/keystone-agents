@@ -1,0 +1,23 @@
+# What each field of the tools' results means, and its unit. Code writes figures by these: £24, 23 seats, Fri 25 Dec.
+tools:
+  performances:
+    purpose: Every performance of a stretch of days, with its seats, how many are taken, and the money.
+    lists:
+      performances: {row: one performance, key: id}
+    fields:
+      performances.price: {meaning: price of one ticket, unit: "money:GBP"}
+      performances.seats: {meaning: seats in the hall, unit: count}
+      performances.sold: {meaning: seats that were paid for, unit: count}
+      performances.given_away: {meaning: seats taken by free tickets, unit: count}
+      performances.left_over: {meaning: seats nobody has yet, unit: count}
+      performances.income: {meaning: money the bookings brought, unit: "money:GBP"}
+      performances.day: {meaning: day of the performance, unit: date}
+
+  booking:
+    purpose: One booking by its number.
+    subject: [ref]
+    fields:
+      seats: {meaning: seats booked, unit: count}
+      paid: {meaning: money paid for the booking, unit: "money:GBP"}
+      day: {meaning: day of the performance, unit: date}
+      cancelled: {meaning: day the booking was cancelled, unit: date}

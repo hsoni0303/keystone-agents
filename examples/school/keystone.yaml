@@ -1,0 +1,61 @@
+# The front desk of a school: an assistant that works with each person's own mail and calendar. It finds and reads
+# mails, says when there is time, and drafts answers and appointments. It never sends anything: only the person does
+# (pip install "keystone-agents[connectors]").
+#
+# The mailboxes here are pretended ones on this machine, so nobody's real account is needed:
+#   cd examples/school && python -m school_desk          # fills them, and goes on until Ctrl-C
+#   keystone check -p examples/school
+#   keystone serve -p examples/school --port 8080        # in a second terminal; 8000 is where a model server often is
+#
+# With `keystone serve`, a person first connects their account, then asks, then sends what was drafted:
+#   curl localhost:8080/connections -H 'x-keystone-user: ana' -H 'content-type: application/json' \
+#        -d '{"provider": "school", "fields": {"username": "ana@school.example", "password": "ana-pretended"}}'
+#   curl -N localhost:8080/agents/desk -H 'x-keystone-user: ana' -H 'content-type: application/json' \
+#        -d '{"threadId": "t1", "runId": "r1", "state": {}, "tools": [], "context": [], "forwardedProps": {}, "messages":
+#             [{"id": "m1", "role": "user", "content": "Ben asks how many children of 4b come along. Draft an answer."}]}'
+#   curl localhost:8080/outbox -H 'x-keystone-user: ana'                          # the draft, with its digest
+#   curl localhost:8080/outbox/<id>/send -H 'x-keystone-user: ana' -H 'content-type: application/json' \
+#        -d '{"digest": "<the draft you looked at>"}'
+#
+# The calendar is an account of its own: connect it too, with "provider": "diary" and the same user name and password.
+#
+# More to ask: "What came in since yesterday?" · "When could I meet Cleo for half an hour tomorrow? Put it in my
+# calendar." · "Tell me whenever a parent writes that a child is ill." (the last one waits for the person's yes:
+# POST /standing/{id}/confirm, and what it has to say comes to GET /standing/news).
+version: 1
+default_model: local
+
+models:
+  local:
+    provider: openai
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+
+connectors:
+  providers:
+    # `security: none` works only for this machine. For a real server leave it out, and it is TLS.
+    school: {kind: imap, imap: "env:SCHOOL_IMAP:-127.0.0.1:9143", smtp: "env:SCHOOL_SMTP:-127.0.0.1:9144",
+             security: none, smtp_security: none}
+    diary: {kind: caldav, url: "env:SCHOOL_CALDAV:-http://127.0.0.1:9145/dav/"}
+    # google: {kind: google, client_id: env:GOOGLE_ID, client_secret: env:GOOGLE_SECRET}
+    # microsoft: {kind: microsoft, client_id: env:MS_ID, client_secret: env:MS_SECRET}
+  # redirect_url: https://desk.school.example/connected   # where Google and Microsoft send people back to
+  # keys: [env:CONNECTORS_KEY]     # needed with `storage:`; seals what opens people's accounts
+  # sending: {allowed_domains: [school.example]}          # nobody outside the school is written to
+  hours: {start: "08:00", end: "16:00"}
+
+standing: {min_minutes: 5}
+
+tools:
+  class_lists: {import: "school_desk.lists:class_lists"}
+
+entry: [desk]
+
+agents:
+  desk:
+    kind: worker
+    description: Helps the people of a school's front desk with their mail and their calendar.
+    tools: [class_lists, search_mail, read_mail, draft_mail, watch_mail, calendar_events, free_times, draft_event,
+            query, calculate]

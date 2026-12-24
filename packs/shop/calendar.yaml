@@ -1,0 +1,4 @@
+# The shop's fiscal calendar, used by the `period` tool ("last quarter", "this financial year").
+fiscal_year_start_month: 2   # the financial year starts in February (1 would be a calendar year)
+week_start: monday           # "this week" runs Monday to Sunday
+timezone: UTC                # whose day "today" is

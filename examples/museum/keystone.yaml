@@ -1,0 +1,48 @@
+# A museum's desk that answers from the museum's own documents: what visitors may read, and what only staff may
+# (pip install keystone-agents; add [files] for PDF, Word, Excel and PowerPoint).
+#   keystone check -p examples/museum
+#   keystone knowledge update -p examples/museum                     # read the documents; again after they change
+#   keystone knowledge search visitors "Can I bring my dog?" -p examples/museum
+#   keystone ask -p examples/museum "What do two adults and a child of six pay on a Saturday?"
+#
+# A passage is found by its words and by its meaning, and a model takes a second look at the best thirty. Answers name
+# the document. Tables come back as lists the agent can filter and add up, so prices are worked out by code.
+version: 1
+default_model: local
+
+models:
+  local:
+    provider: openai
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+    effort_params:                  # how to ask this model for a quick look: here Qwen on vLLM, without thinking
+      low: {extra_body: {chat_template_kwargs: {enable_thinking: false}}}
+  embedder:                         # any server with /v1/embeddings
+    provider: openai
+    model: env:KEYSTONE_EMBEDDING_MODEL:-bge-m3
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+
+knowledge:
+  visitors:
+    about: Opening hours, tickets, rules, and what there is for groups, families and visitors who need help.
+    sources: [documents/visitors]
+    embeddings: embedder            # leave out to search by words alone
+    order: {model: local}           # leave out for a faster search
+  staff:
+    about: How the museum is run, for those who work here. Keys, alarms, objects on loan, shifts.
+    sources: [documents/staff]
+    embeddings: embedder
+    roles: [staff]                  # asked on every search
+
+entry: [desk]
+
+agents:
+  desk:
+    kind: worker
+    description: Answers visitors and staff from the museum's documents, and says which document it used.
+    prompt: Visitors read this on a phone. Answer in one to three sentences, and leave out what wasn't asked.
+    knowledge: [visitors, staff]
+    tools: [query, calculate]
