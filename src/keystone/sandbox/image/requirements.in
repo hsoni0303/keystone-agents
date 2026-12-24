@@ -1,0 +1,5 @@
+duckdb
+numpy
+pandas
+pulp[highs]<4
+pyarrow
