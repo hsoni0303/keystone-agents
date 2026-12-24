@@ -116,8 +116,6 @@ Whoever writes the page is a model that may have read a hostile text. So nothing
 - Browsers that know `Connection-Allowlist` (Chrome from 152 on) connect to nothing at all for it.
 - Newer data is taken only from the page around it, never from the app itself.
 
-Each way out has a test in a real browser, beside a page without these walls that does get out: `tests/unit/computer/test_pages_docker.py`.
-
 **What is left:**
 
 - A page that is opened from a disk or from a mail, or in a browser that doesn't know `Connection-Allowlist`, can still make the browser look up the *name* of another host. A few characters could leave in such a name. No request follows. With the server's headers in Chrome this is closed. Firefox and Safari were not tested.

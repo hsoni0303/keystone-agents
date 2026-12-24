@@ -77,6 +77,7 @@ curl localhost:8080/ready
 - **More people:** start more servers on the same database. Nothing else changes.
 - **The model is nearly always the narrower place.** `max_in_flight` and `when_busy` ([settings](configuration-reference.md)) say how many calls a server sends at once, and each keystone server counts its own.
 - **Memory** stayed between 240 and 246 MB for one server over 4,500 questions in about 20 minutes, and none of them failed.
-- **A long chat costs a little more with each question,** because its state is read and saved whole: with 200 earlier questions one took about 0.2 seconds of processor time more. The model reads no more than before: what is sent of earlier questions has a limit of its own (`context.earlier` in the [settings](configuration-reference.md)). `--people 3 3 3 3 --questions 50 --same-chats` measures it.
+- **A long chat costs a little more with each question,** because its state is read and saved whole: with 200 earlier questions one took about 0.2 seconds of processor time more. The model reads no more than before: what is sent of earlier questions has a limit of its own (`context.earlier` in the [settings](configuration-reference.md)).
 
-To measure your own machine, run `python tests/load/crowd.py --people 1 50 200 --servers 2` from a copy of the repository. It needs Postgres installed and starts everything else itself.
+To estimate capacity on your own hardware, start with one server and increase the number of simultaneous users.
+Record throughput and the median and 95th percentile wait times. Repeat with longer chats to measure the cost of loading and saving conversation history.

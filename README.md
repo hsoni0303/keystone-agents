@@ -1,7 +1,7 @@
 # keystone-agents
 
-A Python library for agents whose answers can be checked. The model decides what to look up and what to say. It never
-types a figure: it says which held result belongs where, and code writes the number, checks it and remembers its source.
+A Python library for agents whose answers can be checked. The model chooses what to look up and refers to
+tool results and calculations by name. Keystone fills in the figures, checks them and tracks their sources.
 
 It stands on [LangChain](https://docs.langchain.com/oss/python/langchain/overview),
 [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) and
@@ -27,6 +27,8 @@ ks = Keystone([librarian], models={"main": {"base_url": "http://localhost:8000/v
 reply = ks.ask_sync("Which branch lent the most books in 2026, and what was its share of all loans?")
 print(reply.text)
 print(reply.figures)
+if reply.doubts:
+    print(reply.doubts)
 ```
 
 ```text
@@ -82,22 +84,31 @@ export KEYSTONE_MODEL_BASE_URL=http://localhost:8000/v1 KEYSTONE_MODEL=Qwen/Qwen
 keystone ask -p examples/shop "Which store had the most revenue this week, and what did customers complain about?"
 ```
 
-## How far it is
+## Check an example
 
-It is new, and settings may still change. Thousands of tests run without a model, and a set of live tests asks a real
-one, so far mostly one open model of middling size. Not tried yet with real accounts: Gmail, Google Calendar,
-Microsoft 365, Telegram and Langfuse; their tests use stand-ins. A code check can tell that a figure is the one that was
-looked up, but not that it was the right one to look up. Read answers that matter.
-
-## Working on it
+From the repository root, install the library example's file tools and validate its evaluation cases without calling a model.
 
 ```bash
-pip install -e ".[all]" --group dev       # pip 25.1 or newer
-pytest -m "not live and not docker"       # needs no model and no Docker
-ruff check src tests && mypy && lint-imports
+pip install -e ".[artifacts]"
+keystone eval check examples/library/library_evals/cases.yaml -p examples/library
 ```
 
-`pytest -m live` asks the model at `KEYSTONE_LIVE_BASE_URL`.
+With the model settings above, run one case that checks the total loans across all branches against the library data.
+
+```bash
+keystone eval run examples/library/library_evals/cases.yaml -p examples/library --only loans-of-all-branches
+```
+
+Omit `--only loans-of-all-branches` to run the full [library evaluation](examples/library/library_evals/cases.yaml).
+The [evaluation guide](documentation/evals.md) explains how to read the results and write your own cases.
+
+## Limits
+
+A figure can match its source and still answer the wrong question. For example, an agent might select last year's
+loans when you asked for this year's. Keystone can return an answer with unresolved issues after retries.
+Check `reply.doubts` for reader-facing warnings and `reply.flags` for details when debugging.
+
+Settings may still change. Gmail, Google Calendar, Microsoft 365, Telegram and Langfuse have yet to be tried with real accounts.
 
 ## Licence
 
