@@ -1,0 +1,31 @@
+// The server's log file, one JSON object a line, to Loki. Only what has few values becomes a label; a run, a chat or an
+// agent is found by filtering: {service="keystone"} | json | run="..."
+
+local.file_match "keystone" {
+  path_targets = [{"__path__" = "/logs/*.log"}]
+}
+
+loki.source.file "keystone" {
+  targets    = local.file_match.keystone.targets
+  forward_to = [loki.process.keystone.receiver]
+}
+
+loki.process "keystone" {
+  stage.json {
+    expressions = {time = "", level = "", service = "", environment = ""}
+  }
+  stage.timestamp {
+    source = "time"
+    format = "RFC3339Nano"
+  }
+  stage.labels {
+    values = {level = "", service = "", environment = ""}
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

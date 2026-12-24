@@ -1,0 +1,12 @@
+# What the assistant must get right. Add a question for every mistake you find.
+name: garden
+runs: 3
+
+cases:
+  - id: largest-free
+    ask: Which free plot is the largest, and how large is it?
+    expect: {contains: [B1], figures: [60]}
+
+  - id: free-together
+    ask: How many square metres are free in all?
+    expect: {figures: [85]}

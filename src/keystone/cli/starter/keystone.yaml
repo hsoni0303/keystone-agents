@@ -1,0 +1,26 @@
+# An assistant for a community garden, to change into your own. In this folder:
+#   keystone check                                  # every mistake at once, with its place
+#   keystone ask "Which plots are free?"
+#   keystone dev                                    # ask in the terminal; edits count from the next question on
+#   keystone eval run cases.yaml                    # the test questions
+#   keystone serve                                  # over HTTP, for a web page or app
+version: 1
+
+models:
+  main:
+    model: env:KEYSTONE_MODEL:-{{model}}
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-{{base_url}}      # any server with an OpenAI-compatible API
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+  # A hosted model instead:  main: {provider: anthropic, model: ..., api_key: env:ANTHROPIC_API_KEY}
+
+tools:
+  plots: {import: "garden_tools:plots", units: {rows.square_metres: "quantity:m²"}}
+
+agents:
+  gardener:
+    kind: worker
+    description: Answers questions about the plots of a community garden.
+    prompt: Answer in one to three sentences.
+    tools: [plots, calculate, query]      # `query` filters, sorts and adds up what a tool returned
+
+entry: [gardener]

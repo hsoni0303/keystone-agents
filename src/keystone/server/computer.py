@@ -1,0 +1,110 @@
+"""The person and the computer their agents use, over HTTP: is it on, who has it in hand, its screen live or as a
+picture, a secret typed into a page past the agent, and taking it away. Nobody's computer but one's own can be asked
+for: no route takes a person's name."""
+
+from __future__ import annotations
+
+import base64
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+
+from fastapi import Depends, FastAPI, Response, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field, SecretStr
+
+from keystone.computer import Computer, ComputerError, ComputerRefusedError, Computers
+from keystone.computer.watching import NotVncError, Tickets, watch
+from keystone.core.principal import Principal, thread_key
+from keystone.server.capabilities import COMPUTER, requires
+from keystone.server.errors import refuse_with
+
+if TYPE_CHECKING:
+    from keystone.agents import Keystone
+
+Owner = Annotated[Principal, Depends(requires(COMPUTER))]
+CLOSED = 1008
+"""The web socket's code for: not allowed."""
+
+
+class Hand(BaseModel):
+    to: Literal["person", "agent"]
+
+
+class Secret(BaseModel):
+    ref: str = Field(max_length=40)
+    site: str = Field(max_length=300)
+    value: SecretStr = Field(max_length=2_000)
+
+
+def _state(computer: Computer | None) -> dict[str, Any]:
+    return {"running": bool(computer and computer.running), "hand": computer.hand if computer else "agent"}
+
+
+def _chat(person: Principal, thread_id: str | None) -> str | None:
+    return thread_key(person, thread_id) if thread_id else None
+
+
+def _theirs(computers: Computers, person: Principal, thread_id: str | None) -> Computer:
+    found = computers.of(person, _chat(person, thread_id))
+    if found is None or not found.running:
+        raise ComputerRefusedError("your computer is not on", fix="switch it on: POST /computer/hand")
+    return found
+
+
+def computer_routes(app: FastAPI, keystone: Keystone) -> None:
+    computers = keystone.computers
+    refuse_with(app, 503, ComputerError)
+    refuse_with(app, 409, ComputerRefusedError)
+
+    @app.get("/computer")
+    async def state(person: Owner, thread_id: str | None = None) -> dict[str, Any]:
+        """Whether it runs, and who has it in hand. `thread_id` matters where each chat has its own."""
+        return _state(computers.of(person, _chat(person, thread_id)))
+
+    @app.post("/computer/hand")
+    async def hand(to: Hand, person: Owner, thread_id: str | None = None) -> dict[str, Any]:
+        """Take it over, or give it back; it is switched on if need be. A run that waits for it goes on when its
+        question is answered."""
+        found = await computers.ready(person, _chat(person, thread_id))
+        found.hand = to.to
+        return _state(found)
+
+    @app.post("/computer/secret", status_code=204)
+    async def secret(given: Secret, person: Owner, thread_id: str | None = None) -> None:
+        """Type it into the field an agent asked it for (`secret` of its question). It is not kept."""
+        await _theirs(computers, person, thread_id).enter(given.ref, given.value.get_secret_value(), given.site)
+
+    @app.delete("/computer", status_code=204)
+    async def remove(person: Owner, thread_id: str | None = None) -> None:
+        """Take it away with its files and sign-ins. The next use starts a new one."""
+        await computers.remove(person, _chat(person, thread_id))
+
+    _screen_routes(app, computers)
+
+
+def _screen_routes(app: FastAPI, computers: Computers) -> None:
+    tickets = Tickets()
+
+    @app.get("/computer/screen")
+    async def screen(person: Owner, thread_id: str | None = None) -> Response:
+        """The screen as it is now, a picture."""
+        found = await _theirs(computers, person, thread_id).ask("screen")
+        return Response(base64.b64decode(found["picture"]), media_type="image/jpeg",
+                        headers={"Cache-Control": "no-store"})
+
+    @app.post("/computer/view")
+    async def view(person: Owner, thread_id: str | None = None) -> dict[str, str]:
+        """Where a VNC client (noVNC) finds the live screen: a web socket that opens once, within half a minute."""
+        return {"path": f"/computer/view/{tickets.give(_theirs(computers, person, thread_id))}"}
+
+    @app.websocket("/computer/view/{ticket}")
+    async def live(socket: WebSocket, ticket: str) -> None:
+        try:
+            computer = tickets.take(ticket)
+        except ComputerRefusedError as exc:
+            await socket.close(CLOSED, exc.message)
+            return
+        await socket.accept("binary" if "binary" in socket.scope.get("subprotocols", []) else None)
+        try:
+            await watch(computer, socket.receive_bytes, socket.send_bytes)
+            await socket.close()
+        except (WebSocketDisconnect, NotVncError, RuntimeError):
+            pass  # the client is gone, or was none

@@ -1,0 +1,70 @@
+# Prometheus, Tempo, Loki and Grafana beside a keystone server, for one machine. In the project's keystone.yaml:
+#
+#   observability:
+#     environment: production
+#     traces: {endpoint: "http://localhost:4318"}
+#     metrics: {}
+#     logs: {file: logs/keystone.log}
+#
+# Then: KEYSTONE_LOGS=/path/to/project/logs GRAFANA_PASSWORD=... docker compose up -d, and open http://localhost:3000.
+# Everything listens on this machine only. To use Langfuse for the traces instead, see `observability.langfuse`.
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --enable-feature=exemplar-storage
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: unless-stopped
+
+  tempo:
+    image: grafana/tempo:3.1.2
+    command: ["-target=all", "-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml:ro
+      - tempo:/var/tempo
+    ports: ["127.0.0.1:4318:4318"]
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki.yaml"]
+    volumes:
+      - ./loki.yaml:/etc/loki.yaml:ro
+      - loki:/loki
+    restart: unless-stopped
+
+  alloy:
+    image: grafana/alloy:v1.23.0
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data"]
+    volumes:
+      - ./config.alloy:/etc/alloy/config.alloy:ro
+      - ${KEYSTONE_LOGS:?the folder of the server's log file}:/logs:ro
+      - alloy:/var/lib/alloy/data
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?a password for the user admin}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    restart: unless-stopped
+
+volumes:
+  prometheus:
+  tempo:
+  loki:
+  alloy:
+  grafana:

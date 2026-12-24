@@ -1,0 +1,46 @@
+# A keystone server with its database, for one machine. From this folder:
+#
+#   KEYSTONE_PROJECT=/path/to/project DB_PASSWORD=... docker compose up -d --build
+#
+# In the project's keystone.yaml:  storage: {url: env:KEYSTONE_DATABASE_URL}
+# The project is mounted read-only, and its folder `var` (files people attach and agents make) is a volume: make an empty
+# one first (mkdir /path/to/project/var).
+#
+# It listens on this machine only: put a web server with HTTPS in front, and a sign-in of your own (`server.auth`)
+# before other people reach it. A model server on this machine is http://host.docker.internal:<port>/v1 in here, and
+# has to listen on more than 127.0.0.1. More servers: `--scale server=3`, without `ports` and behind a load balancer.
+# Data tasks and an agent's computer start containers of their own, which a server in a container can't do; reach a
+# machine that can by `sandbox.places`, or run keystone outside of one.
+
+services:
+  server:
+    build: {context: ../.., dockerfile: deploy/server/Dockerfile}
+    image: keystone-server
+    environment:
+      KEYSTONE_DATABASE_URL: "postgresql://keystone:${DB_PASSWORD:?set DB_PASSWORD}@db/keystone"
+      KEYSTONE_MODEL_BASE_URL: "${KEYSTONE_MODEL_BASE_URL:-http://host.docker.internal:8000/v1}"
+      KEYSTONE_MODEL: "${KEYSTONE_MODEL:-}"
+    volumes:
+      - "${KEYSTONE_PROJECT:?set KEYSTONE_PROJECT to the folder of keystone.yaml}:/project:ro"
+      - files:/project/var
+    ports: ["127.0.0.1:${KEYSTONE_PORT:-8080}:8000"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      db: {condition: service_healthy}
+    stop_grace_period: 40s          # `server.stop_seconds` is 30: runs under way may end
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  db:
+    image: postgres:17.10
+    environment: {POSTGRES_USER: keystone, POSTGRES_PASSWORD: "${DB_PASSWORD:?set DB_PASSWORD}", POSTGRES_DB: keystone}
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U keystone"], interval: 5s, timeout: 3s, retries: 20}
+    restart: unless-stopped
+
+volumes:
+  files:
+  db:

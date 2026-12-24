@@ -1,0 +1,102 @@
+# Alerts on a keystone server's own numbers. The limits are a start, not measured on your work: set them to what is
+# usual for you. Ratios are looked at only once there were enough questions to say something.
+groups:
+  - name: keystone
+    rules:
+      - alert: KeystoneDown
+        expr: up{job="keystone"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} doesn't answer"
+
+      - alert: KeystoneRunsFail
+        expr: >
+          sum by (agent) (increase(keystone_runs_total{outcome="failed"}[15m]))
+          / sum by (agent) (increase(keystone_runs_total[15m])) > 0.1
+          and sum by (agent) (increase(keystone_runs_total[15m])) >= 10
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the questions to {{ $labels.agent }} fail"
+          description: "keystone_run_errors_total says with which code; the logs say why."
+
+      - alert: KeystoneAnswersSlow
+        expr: >
+          histogram_quantile(0.95, sum by (agent, le) (rate(keystone_run_seconds_bucket{outcome="ok"}[30m]))) > 120
+          and sum by (agent) (increase(keystone_runs_total{outcome="ok"}[30m])) >= 10
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "One in twenty answers of {{ $labels.agent }} takes {{ $value | humanizeDuration }} or longer"
+
+      - alert: KeystoneModelFails
+        expr: >
+          sum by (model) (increase(keystone_model_calls_total{outcome="failed"}[10m]))
+          / sum by (model) (increase(keystone_model_calls_total[10m])) > 0.2
+          and sum by (model) (increase(keystone_model_calls_total[10m])) >= 10
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the calls to {{ $labels.model }} fail"
+
+      - alert: KeystoneModelQueueLong
+        expr: keystone_model_queue_waiting > keystone_model_queue_capacity
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} calls wait for {{ $labels.models }}: people wait for the model server"
+
+      - alert: KeystoneToolFails
+        expr: >
+          sum by (tool) (increase(keystone_tool_calls_total{outcome="failed"}[30m]))
+          / sum by (tool) (increase(keystone_tool_calls_total[30m])) > 0.3
+          and sum by (tool) (increase(keystone_tool_calls_total[30m])) >= 10
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the calls to {{ $labels.tool }} fail"
+
+      - alert: KeystoneChecksRefuseMore
+        expr: >
+          sum(rate(keystone_check_refusals_total[1h])) / sum(rate(keystone_runs_total[1h]))
+          > 2 * sum(rate(keystone_check_refusals_total[1h] offset 1d)) / sum(rate(keystone_runs_total[1h] offset 1d))
+          and sum(increase(keystone_check_refusals_total[1h])) >= 20
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "Checks refuse twice as many drafts as a day ago: a model, a prompt or a tool may have changed"
+
+      - alert: KeystonePeopleDissatisfied
+        expr: >
+          sum by (agent) (increase(keystone_scores_total{source="person", good="no"}[1d]))
+          / sum by (agent) (increase(keystone_scores_total{source="person"}[1d])) > 0.3
+          and sum by (agent) (increase(keystone_scores_total{source="person"}[1d])) >= 10
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of what people said of {{ $labels.agent }} today is bad"
+          description: "GET /review lists the answers."
+
+      - alert: KeystoneJudgesFindMore
+        expr: >
+          sum by (name) (increase(keystone_scores_total{source="judge", good="no"}[1d]))
+          / sum by (name) (increase(keystone_scores_total{source="judge"}[1d])) > 0.2
+          and sum by (name) (increase(keystone_scores_total{source="judge"}[1d])) >= 20
+        labels: {severity: warning}
+        annotations:
+          summary: "The judge {{ $labels.name }} finds {{ $value | humanizePercentage }} of today's answers wrong"
+
+      - alert: KeystoneServerErrors
+        expr: sum by (route) (increase(keystone_http_requests_total{status=~"5.."}[10m])) >= 5
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.route }} answers with errors of the server"
+
+      - alert: KeystoneSandboxPlaceLeftOut
+        expr: keystone_sandbox_place_left_out == 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "No sandbox starts at {{ $labels.place }}"
+          description: "Tasks run at the other places, if there are any. `keystone sandbox status` says what is wrong."
