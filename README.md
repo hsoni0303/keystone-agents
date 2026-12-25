@@ -1,12 +1,76 @@
-# keystone-agents
+# Keystone Agents
 
-A Python library for agents whose answers can be checked. The model chooses what to look up and refers to
-tool results and calculations by name. Keystone fills in the figures, checks them and tracks their sources.
+**One Python library for building AI agents: teams, coding, browser and computer use, voice, agents that keep
+running, files, and answers people can check.**
+
+Building agents for real use means solving the same problems each time: coordinating several agents, memory,
+approvals, long-running work, cost, and answers that can be trusted. Keystone puts working approaches to these in one
+place. Use the parts you need, swap in your own, or build on top of it.
 
 It stands on [LangChain](https://docs.langchain.com/oss/python/langchain/overview),
 [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) and
-[Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview), and works with any chat model that calls
-tools, one on your own machine too.
+[Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview), and works with any LangChain chat model that
+calls tools, including one on your own machine.
+
+> **Status: alpha.** Settings may still change. [Limits](#limits) says what is not proven yet.
+
+[Features](#features) · [Quick start](#quick-start) · [A team in YAML](#a-team-in-yaml) ·
+[Checked answers](#how-answers-are-checked) · [Examples](#examples) · [Documentation](documentation/README.md)
+
+## Features
+
+Teams and checked answers are the core. Most of the rest is off until you switch it on.
+
+### Agents
+
+| | |
+|---|---|
+| **[Multi-agent teams](documentation/first-team.md)** | A lead plans, gives work to members in parallel and writes the answer. [Teams can nest](documentation/multiple-leads-and-nesting.md), and members can [ask each other, share notes and see a task board](documentation/working-together.md) |
+| **[Coding agent](documentation/sandboxes.md)** | Writes Python for what no tool covers and runs it in a container without a network. Agents can also have [file and shell tools](documentation/configuration-reference.md) in a sandbox |
+| **[Browser and computer use](documentation/computer.md)** | An agent gets its own browser, terminal and screen. You can watch it live, take over and hand it back |
+| **[Persistent agents](documentation/standing-agents.md)** | Run on a schedule, or when a figure, a list or a mailbox changes, and tell you only when there is something to tell |
+| **[Voice agents](documentation/voice.md)** | Spoken questions, answers read aloud, and [live calls](documentation/live-calls.md) you can interrupt |
+| **[Deep research](documentation/research.md)** | Several rounds over the web, your documents or your own tools, with each finding traced to its source |
+| **[Batch work](documentation/workflows.md)** | The same work for each row of a list, handed out by code |
+
+### What they work with
+
+| | |
+|---|---|
+| **[Artifacts](documentation/artifacts.md)** | Charts, [diagrams](documentation/diagrams.md), PDF and Word reports, Excel workbooks, slides, exports and [small web apps](documentation/apps.md) |
+| **[Document search (RAG)](documentation/rag.md)** | Folders of PDF, Office, HTML and text files, searched by words and meaning, cited by document and page |
+| **[Tools](documentation/tools.md)** | Your Python functions, any LangChain tool, MCP servers, web search, and an MCP server made from your API |
+| **[Mail and calendar](documentation/connectors.md)** | Each person's own accounts. Agents read and draft; only the person sends |
+| **[Memory](documentation/memory.md)** and **[skills](documentation/skills.md)** | What agents remember about people, who can see and delete it, and how they like work done |
+| **[Other agents (A2A)](documentation/a2a.md)** | Offer your agents to other systems, and use theirs as members of your team |
+
+### Control and production
+
+| | |
+|---|---|
+| **Approvals** | Tools marked as writing wait for a yes. People can set [standing rules](documentation/rules.md), and [requests](documentation/requests.md) can go to somebody else to decide |
+| **[Limits](documentation/bounds-and-aim.md)** | Cost, tokens, time and calls, for a question or a person's day |
+| **[Server](documentation/server-and-ui.md)** | HTTP and [AG-UI](https://docs.ag-ui.com), for CopilotKit, assistant-ui or your own page. [Telegram](documentation/chat-apps.md) too |
+| **[Storage](documentation/storage.md)** | Postgres, several servers, and runs that continue after a restart |
+| **[Evals](documentation/evals.md)** | Test questions checked by code, comparisons of two versions, and [lessons](documentation/improve.md) kept only when they help |
+| **[Observability](documentation/observability.md)** | OpenTelemetry traces, Prometheus metrics, logs, feedback and judges |
+
+There is more for apps with many users, such as [channels](documentation/channels.md),
+[to-do lists](documentation/todos.md), [notes](documentation/notes.md) and a
+[morning brief](documentation/brief.md): see [the guide](documentation/README.md).
+
+## Quick start
+
+You need Python 3.12 or newer and a chat model that calls tools. Keystone is not on PyPI yet, so install it from a
+checkout:
+
+```bash
+git clone https://github.com/hsoni0303/keystone-agents.git
+cd keystone-agents
+pip install -e .
+```
+
+Give an agent a function and ask it something. Change `base_url`, `model` and `api_key` to those of your model:
 
 ```python
 from keystone.agents import Keystone
@@ -26,8 +90,8 @@ ks = Keystone([librarian], models={"main": {"base_url": "http://localhost:8000/v
 
 reply = ks.ask_sync("Which branch lent the most books in 2026, and what was its share of all loans?")
 print(reply.text)
-print(reply.figures)
-if reply.doubts:
+print(reply.figures)    # each figure and the result it came from
+if reply.doubts:        # what could not be confirmed
     print(reply.doubts)
 ```
 
@@ -41,74 +105,124 @@ if reply.doubts:
 {'p1[0].loans': '41,208', 'c2.value': '92,235', 'p1[1].loans': '38,950', 'p1[2].loans': '12,077', 'c1.value': '44.7%'}
 ```
 
-`p1` is what the function returned and `c1` a calculation, both held for as long as the chat. The model wrote neither
-41,208 nor 44.7%. (An answer of `qwen3.8-flash-next`, shortened; yours will be worded differently.)
+`p1` is what the function returned and `c1` a calculation. The model wrote neither 41,208 nor 44.7%. (An answer of
+`qwen3.8-flash-next`, shortened; yours will be worded differently.)
 
-## What is in it
-
-The first two are always there. The rest is off until you switch it on.
-
-| | |
-|---|---|
-| **Agents** | one agent, or teams of them, in YAML or Python; plans, deep research, the same work for each row of a list |
-| **Answers** | figures by reference, stated comparisons checked, sources, what could not be found |
-| **What they can reach** | your functions, MCP servers, the web, folders of documents, attached files, each person's mail and calendar |
-| **What they can do** | run code in a sandbox, use a computer of their own, make charts, reports, workbooks, slides and small web apps |
-| **People stay in charge** | approvals, standing rules, requests somebody else decides on, spending limits |
-| **Over time** | memory people can see and delete, agents that run on a schedule, channels, to-do lists, a morning brief |
-| **For your app** | an HTTP server that speaks [AG-UI](https://docs.ag-ui.com), voice and live calls, Telegram, [A2A](https://a2a-protocol.org). It brings no web page: you build that |
-| **In production** | Postgres, several servers, runs that go on after a restart, traces, metrics, test questions with checked answers |
-
-Each part can be ours, LangChain's or Deep Agents', or your own:
-[how to swap them](documentation/ours-or-yours.md).
-
-## Install
-
-You need Python 3.12 or newer. It is not on PyPI yet, so install it from a checkout:
+Or start with a small project of your own:
 
 ```bash
-pip install -e .                 # agents, teams, tools, checks
-pip install -e ".[server]"       # each further part is an extra
+keystone init garden --model Qwen/Qwen3-32B --base-url http://localhost:8000/v1
+keystone ask -p garden "Which plots are free?"
 ```
 
-## Where to go from here
+`keystone dev` talks to your agents in the terminal, and `keystone serve` puts them behind HTTP.
 
-- [Getting started](documentation/getting-started.md): a first agent, then the same as a project.
-- [One use case from start to finish](documentation/from-start-to-finish.md): the front desk of a small theatre, from
-  its data to a server.
-- [The guide](documentation/README.md): a page for each part, and [every setting](documentation/configuration-reference.md).
-- [`examples/`](examples): nine projects to run. The top of each `keystone.yaml` says what to try.
+## A team in YAML
+
+The same agents can be written in Python or in a `keystone.yaml`:
+
+```yaml
+version: 1
+models:
+  main: {base_url: http://localhost:8000/v1, model: Qwen/Qwen3-32B, api_key: none}
+
+tools:
+  sales: {import: "shop_tools:sales"}          # your own Python functions
+  tickets: {import: "shop_tools:tickets"}
+
+agents:
+  lead:
+    kind: orchestrator
+    description: Answers questions about the shop.
+    members: [analyst, support]
+    tools: [make_artifact]                     # charts, reports, workbooks, slides
+  analyst:
+    kind: worker
+    description: Knows what the shop sold.
+    tools: [sales, query, calculate]
+  support:
+    kind: worker
+    description: Knows what customers wrote in about.
+    tools: [tickets, query]
+
+entry: [lead]
+memory: {}                                     # remember people across chats
+```
+
+`keystone check` lists every problem with its fix before anything runs. [Your first team](documentation/first-team.md)
+also says when one agent is the better choice.
+
+## How answers are checked
+
+```text
+tool result  →  held under a name  →  the model cites {p1.total}  →  code writes the figure  →  code checks the draft
+```
+
+Code sends a draft back when it finds a figure that was typed and not cited, a reference to nothing, a figure given to
+the wrong row, or a stated comparison that does not hold. If something is still wrong after the last try, the answer
+goes out with the doubt written under it.
+
+## Examples
+
+| Example | Shows |
+|---|---|
+| [`theatre`](examples/theatre) | One use case [from start to finish](documentation/from-start-to-finish.md): a team, documents, a refund a manager approves, evals |
+| [`shop`](examples/shop) | A team over a shop's data, and an MCP server made from an API |
+| [`library`](examples/library) | Artifacts, requests, memory, persistent agents, channels, to-do lists, voice |
+| [`rota`](examples/rota) | The coding agent fills a volunteer rota |
+| [`errands`](examples/errands) | An agent with a computer of its own |
+| [`research`](examples/research) | Web search with cited sources |
+| [`museum`](examples/museum) | Search in folders of documents |
+| [`documents`](examples/documents) | Questions about attached files |
+| [`school`](examples/school) | Mail and calendar, with pretended accounts |
 
 ```bash
 export KEYSTONE_MODEL_BASE_URL=http://localhost:8000/v1 KEYSTONE_MODEL=Qwen/Qwen3-32B
 keystone ask -p examples/shop "Which store had the most revenue this week, and what did customers complain about?"
 ```
 
-## Check an example
+The top of each `keystone.yaml` says what to install and what to try.
 
-From the repository root, install the library example's file tools and validate its evaluation cases without calling a model.
+## Install only what you use
 
-```bash
-pip install -e ".[artifacts]"
-keystone eval check examples/library/library_evals/cases.yaml -p examples/library
-```
+| For | Install | Also needs |
+|---|---|---|
+| Artifacts | `pip install -e ".[artifacts]"` | |
+| Coding agent | `pip install -e ".[sandbox]"` | Docker or Podman, then `keystone sandbox build` |
+| Browser and computer use | nothing more | Docker or Podman, then `keystone computer build`; or a server of yours |
+| Voice and live calls | `pip install -e ".[voice,server]"` | a model that hears and one that speaks |
+| Web pages, attached files | `pip install -e ".[web,files]"` | for web search, a search service |
+| MCP servers | `pip install -e ".[mcp]"` | |
+| HTTP server | `pip install -e ".[server]"` | |
+| Runs that survive a restart | `pip install -e ".[storage]"` | Postgres |
+| Everything | `pip install -e ".[all]"` | |
 
-With the model settings above, run one case that checks the total loans across all branches against the library data.
-
-```bash
-keystone eval run examples/library/library_evals/cases.yaml -p examples/library --only loans-of-all-branches
-```
-
-Omit `--only loans-of-all-branches` to run the full [library evaluation](examples/library/library_evals/cases.yaml).
-The [evaluation guide](documentation/evals.md) explains how to read the results and write your own cases.
+[Getting started](documentation/getting-started.md#install) lists every extra.
 
 ## Limits
 
-A figure can match its source and still answer the wrong question. For example, an agent might select last year's
-loans when you asked for this year's. Keystone can return an answer with unresolved issues after retries.
-Check `reply.doubts` for reader-facing warnings and `reply.flags` for details when debugging.
+- **A checked figure can still answer the wrong question.** An agent might take last year's loans when you asked for
+  this year's, or revenue when you asked for profit.
+- **Not every comparison is caught.** Code checks the comparisons a model states as claims. One it only makes in words
+  is asked about once, is recognised in English only, and can go out without a doubt. Answers in plain text
+  (`report="text"`, as in the quick start) have no place to state claims.
+- **Not tried with real accounts yet:** Gmail, Google Calendar, Microsoft 365, Telegram and Langfuse.
+- **No web page is included.** The server speaks AG-UI; the front end is yours.
+- **No automated tests are in this repository yet.** To check an example's evaluation cases without calling a model:
 
-Settings may still change. Gmail, Google Calendar, Microsoft 365, Telegram and Langfuse have yet to be tried with real accounts.
+  ```bash
+  pip install -e ".[artifacts]"
+  keystone eval check examples/library/library_evals/cases.yaml -p examples/library
+  ```
+
+  `keystone eval run` with the same arguments asks your model the questions. [Evals](documentation/evals.md) explains
+  the results.
+
+## Contributing
+
+Ideas, problems and pull requests of any size are welcome. A wrong answer that got past the checks is the most useful
+thing you can report: [open an issue](https://github.com/hsoni0303/keystone-agents/issues) with the question, what the
+tools returned and the answer. For security problems, see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
