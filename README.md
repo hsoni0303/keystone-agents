@@ -12,6 +12,9 @@ It stands on [LangChain](https://docs.langchain.com/oss/python/langchain/overvie
 [Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview), and works with any LangChain chat model that
 calls tools, including one on your own machine.
 
+**Built and tested with open models only.** Development and testing used open models, mainly Qwen, and no Claude or GPT
+API. The defaults are tuned for my own use cases, so expect to adjust some of them for yours.
+
 > **Status: alpha.** Settings may still change. [Limits](#limits) says what is not proven yet.
 
 [Features](#features) · [Quick start](#quick-start) · [A team in YAML](#a-team-in-yaml) ·
@@ -206,6 +209,9 @@ The top of each `keystone.yaml` says what to install and what to try.
 - **Not every comparison is caught.** Code checks the comparisons a model states as claims. One it only makes in words
   is asked about once, is recognised in English only, and can go out without a doubt. Answers in plain text
   (`report="text"`, as in the quick start) have no place to state claims.
+- **Not tested with Claude, GPT or other closed models.** They can be connected through LangChain, but prompts and
+  settings were tuned on open ones. `provider: openai` in the examples means a server with an OpenAI-compatible API,
+  not OpenAI itself.
 - **Not tried with real accounts yet:** Gmail, Google Calendar, Microsoft 365, Telegram and Langfuse.
 - **No web page is included.** The server speaks AG-UI; the front end is yours.
 - **No automated tests are in this repository yet.** To check an example's evaluation cases without calling a model:
