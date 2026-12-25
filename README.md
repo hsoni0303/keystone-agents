@@ -70,7 +70,7 @@ checkout:
 ```bash
 git clone https://github.com/hsoni0303/keystone-agents.git
 cd keystone-agents
-pip install -e .
+pip install -e packages/core -e packages/verify -e packages/agents
 ```
 
 Give an agent a function and ask it something. Change `base_url`, `model` and `api_key` to those of your model:
@@ -186,19 +186,29 @@ keystone ask -p examples/shop "Which store had the most revenue this week, and w
 
 The top of each `keystone.yaml` says what to install and what to try.
 
+## Three packages
+
+They are in one repository, are installed separately and share the name `keystone` in your imports.
+
+| Package | What it does | Needs |
+|---|---|---|
+| [`keystone-core`](packages/core/README.md) | Holds results, so that an answer cites its figures by reference and code writes them | |
+| [`keystone-verify`](packages/verify/README.md) | Checks a text against the data it was written from, with or without an agent | core |
+| [`keystone-agents`](packages/agents/README.md) | Agents, teams and everything else on this page | core, verify |
+
 ## Install only what you use
 
 | For | Install | Also needs |
 |---|---|---|
-| Artifacts | `pip install -e ".[artifacts]"` | |
-| Coding agent | `pip install -e ".[sandbox]"` | Docker or Podman, then `keystone sandbox build` |
+| Artifacts | `pip install -e "packages/agents[artifacts]"` | |
+| Coding agent | `pip install -e "packages/agents[sandbox]"` | Docker or Podman, then `keystone sandbox build` |
 | Browser and computer use | nothing more | Docker or Podman, then `keystone computer build`; or a server of yours |
-| Voice and live calls | `pip install -e ".[voice,server]"` | a model that hears and one that speaks |
-| Web pages, attached files | `pip install -e ".[web,files]"` | for web search, a search service |
-| MCP servers | `pip install -e ".[mcp]"` | |
-| HTTP server | `pip install -e ".[server]"` | |
-| Runs that survive a restart | `pip install -e ".[storage]"` | Postgres |
-| Everything | `pip install -e ".[all]"` | |
+| Voice and live calls | `pip install -e "packages/agents[voice,server]"` | a model that hears and one that speaks |
+| Web pages, attached files | `pip install -e "packages/agents[web,files]"` | for web search, a search service |
+| MCP servers | `pip install -e "packages/agents[mcp]"` | |
+| HTTP server | `pip install -e "packages/agents[server]"` | |
+| Runs that survive a restart | `pip install -e "packages/agents[storage]"` | Postgres |
+| Everything | `pip install -e "packages/agents[all]"` | |
 
 [Getting started](documentation/getting-started.md#install) lists every extra.
 
@@ -214,10 +224,12 @@ The top of each `keystone.yaml` says what to install and what to try.
   not OpenAI itself.
 - **Not tried with real accounts yet:** Gmail, Google Calendar, Microsoft 365, Telegram and Langfuse.
 - **No web page is included.** The server speaks AG-UI; the front end is yours.
-- **No automated tests are in this repository yet.** To check an example's evaluation cases without calling a model:
+- **The automated tests cover part of the code:** the arithmetic, the number checks, reading tables, approvals, and
+  picking up background work after a crash. They call no model. To check an example's evaluation cases, also without
+  a model:
 
   ```bash
-  pip install -e ".[artifacts]"
+  pip install -e "packages/agents[artifacts]"
   keystone eval check examples/library/library_evals/cases.yaml -p examples/library
   ```
 
@@ -225,6 +237,12 @@ The top of each `keystone.yaml` says what to install and what to try.
   the results.
 
 ## Contributing
+
+```bash
+pip install -e packages/core -e packages/verify -e "packages/agents[all]"
+pip install --group dev
+pytest
+```
 
 Ideas, problems and pull requests of any size are welcome. A wrong answer that got past the checks is the most useful
 thing you can report: [open an issue](https://github.com/hsoni0303/keystone-agents/issues) with the question, what the

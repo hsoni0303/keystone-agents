@@ -1,0 +1,79 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "keystone-agents"
+dynamic = ["version"]
+description = "Production layer for LangChain, LangGraph and Deep Agents: agent teams in YAML, checked answers, tools, RAG, artifacts, an open server, A2A, standing agents, memory and voice."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.12"
+authors = [{ name = "Hemant Soni" }]
+keywords = ["agents", "langchain", "langgraph", "deepagents", "llm", "a2a", "mcp", "rag", "multi-agent"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+# An upper limit stands where keystone builds on a package's insides, not only on what it promises to keep.
+dependencies = [
+    "keystone-core>=0.1,<0.2",
+    "keystone-verify>=0.1,<0.2",
+    "pydantic>=2.11",
+    "pyyaml>=6.0",
+    "httpx>=0.28",
+    "langchain>=1.6,<2",
+    "langchain-core>=1.9.4,<2",
+    "langchain-openai>=1.0",
+    "langgraph>=1.3.3,<2",
+    "deepagents>=0.7,<0.8",
+    "typer>=0.16",
+    "text2num>=3.0",
+    "rapidfuzz>=3.10",
+]
+
+[project.optional-dependencies]
+web = ["trafilatura>=2.0"]
+files = ["pdfplumber>=0.11", "pypdfium2>=4.30", "pillow>=10", "markdown-it-py>=3", "python-docx>=1.1",
+         "python-calamine>=0.3", "python-pptx>=1.0"]
+mcp = ["langchain-mcp-adapters>=0.2", "mcp>=1.30,<2", "filelock>=3.16"]
+mcp-server = ["fastmcp>=3.4,<4"]
+sandbox = ["smolagents>=1.26,<2"]
+artifacts = ["reportlab>=4.2", "xlsxwriter>=3.2", "python-calamine>=0.3", "python-docx>=1.1", "python-pptx>=1.0",
+             "pypdfium2>=4.30", "pillow>=10"]
+server = ["fastapi>=0.115", "ag-ui-protocol>=1.0", "ag-ui-langgraph>=0.2,<0.3", "uvicorn[standard]>=0.32",
+          "python-multipart>=0.0.12"]
+a2a = ["a2a-sdk[http-server]>=1.4"]
+observability = ["opentelemetry-sdk>=1.40", "opentelemetry-exporter-otlp-proto-http>=1.40", "prometheus-client>=0.22"]
+storage = ["langgraph-checkpoint-postgres>=3.2,<4", "psycopg[binary,pool]>=3.3", "alembic>=1.20"]
+connectors = ["cryptography>=44", "icalendar>=6.1", "recurring-ical-events>=3.6"]
+languages = ["babel>=2.14"]
+voice = ["babel>=2.14", "markdown-it-py>=3", "num2words>=0.5.14"]
+chat-apps = ["markdown-it-py>=3"]
+all = ["keystone-agents[web,files,mcp,mcp-server,sandbox,artifacts,server,a2a,storage,observability,connectors,languages,voice,chat-apps]"]
+
+[project.scripts]
+keystone = "keystone.cli:main"
+
+[project.entry-points."keystone.plugins"]
+
+[project.urls]
+Homepage = "https://github.com/hsoni0303/keystone-agents"
+Documentation = "https://github.com/hsoni0303/keystone-agents/tree/main/documentation"
+Issues = "https://github.com/hsoni0303/keystone-agents/issues"
+
+[tool.hatch.version]
+path = "src/keystone/__about__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/keystone"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/keystone", "README.md", "LICENSE", "NOTICE"]

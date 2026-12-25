@@ -5,7 +5,7 @@
 ## Try it
 
 ```bash
-pip install -e ".[server]"
+pip install -e "packages/agents[server]"
 keystone serve -p examples/library     # http://127.0.0.1:8000, every route described at /docs
 ```
 

@@ -10,15 +10,14 @@
 FROM python:3.12.16-slim-trixie AS build
 WORKDIR /build
 RUN pip install --no-cache-dir --root-user-action=ignore build==1.3.0
-COPY pyproject.toml README.md LICENSE NOTICE ./
-COPY src src
-RUN python -m build --wheel --outdir /wheels
+COPY packages packages
+RUN for one in packages/*; do python -m build --wheel --outdir /wheels "$one"; done
 
 FROM python:3.12.16-slim-trixie
 ARG EXTRAS=server,storage,mcp,a2a,observability,files,web
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY --from=build /wheels /wheels
-RUN pip install --no-cache-dir --root-user-action=ignore "$(ls /wheels/*.whl)[${EXTRAS}]" && rm -rf /wheels \
+RUN pip install --no-cache-dir --root-user-action=ignore --find-links /wheels "keystone-agents[${EXTRAS}]" && rm -rf /wheels \
     && useradd --create-home --uid 10001 keystone && install -d -o keystone /project/var
 USER keystone
 WORKDIR /project
