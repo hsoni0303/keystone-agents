@@ -10,7 +10,7 @@ from langgraph.types import Command
 
 import keystone.computer.tools as computer_tools
 from keystone.computer.computers import Computers
-from keystone.computer.config import ComputerConfig
+from keystone.computer.config import OWN_CHOICES, ComputerConfig, OwnChoices
 from keystone.computer.machine import Machine
 from keystone.core.principal import Principal
 from keystone.core.run import RunContext
@@ -57,7 +57,7 @@ class Desk:
         """What the agent is told when it uses a tool, and what the person was asked meanwhile."""
         tools = computer_tools.computer_tools(self.computers, ["browser", "screen"], can_ask=True)
         tool: Any = next(t for t in tools if t.name == name)
-        (await self.computers.ready(self.ctx.principal, "t")).page = PAGE
+        (await self.computers.ready(self.ctx.principal, "t")).desk(self.ctx.thread_id).page = PAGE
 
         class State(TypedDict):
             out: str
@@ -148,3 +148,35 @@ async def test_the_person_is_told_what_the_computer_is_handed_over_for(
         checkpointer=InMemorySaver())
     found = await graph.ainvoke({"out": ""}, {"configurable": {"thread_id": "wall"}})
     assert found["__interrupt__"][0].value["wall"] == {"wants": "sign_in", "url": f"https://{SITE}/", "site": SITE}
+
+
+async def test_the_person_s_own_choice_counts_over_the_project_s(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = Desk(tmp_path, monkeypatch, "agent")
+    desk.ctx.services[OWN_CHOICES] = OwnChoices("person")
+    said, _ = await desk.tick()
+    assert "hand_over" in said
+    assert desk.machine.touched == 0
+    desk.ctx.services[OWN_CHOICES] = OwnChoices("agent")
+    await desk.tick()
+    assert desk.machine.touched == 1
+
+
+async def test_a_site_the_person_closed_is_neither_used_nor_shown(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = Desk(tmp_path, monkeypatch, "agent")
+    desk.ctx.services[OWN_CHOICES] = OwnChoices("agent", trusted=[SITE], closed=[SITE])
+    look: Any = next(t for t in computer_tools.computer_tools(desk.computers, ["browser", "screen"], can_ask=True)
+                     if t.name == "browser_look")
+    said, _ = await desk.tick()
+    assert "closed shop.example to their agents" in said
+    assert desk.machine.touched == 0
+    said = (await look.coroutine(None))[0]
+    assert "closed shop.example to their agents" in said
+    assert "I am human" not in said
+
+
+def test_a_site_the_person_trusts_is_added_to_the_project_s() -> None:
+    own = OwnChoices("ask", trusted=["wiki.example"]).over(ComputerConfig(act_on=[SITE]))
+    assert own.act_on == [SITE, "wiki.example"]
+    assert own.captchas == "ask"

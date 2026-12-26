@@ -23,10 +23,12 @@ from keystone.artifacts import Artifact
 from keystone.core.display import Display
 from keystone.core.principal import Principal, thread_key
 from keystone.core.words import phrase
-from keystone.documents import Attachment, AttachmentError, Attachments
+from keystone.documents import Attachment, AttachmentError, Attachments, DocumentError
 from keystone.server.capabilities import FILES, require, requires
 from keystone.server.chat_state import newest_question, resume_answers
 from keystone.server.errors import body_within, refusal, refuse_with
+from keystone.server.previews import as_shown
+from keystone.server.previews import preview as previewed
 from keystone.server.threads import Chat
 
 if TYPE_CHECKING:
@@ -45,7 +47,7 @@ Files = Annotated[Principal, Depends(requires(FILES))]
 
 def attachment_routes(app: FastAPI, keystone: Keystone) -> None:
     store = keystone.attachments
-    refuse_with(app, 422, AttachmentError)
+    refuse_with(app, 422, AttachmentError, DocumentError)
 
     @app.get("/threads/{thread_id}/attachments")
     async def attached(thread_id: str, principal: Chat) -> list[Attachment]:
@@ -57,8 +59,11 @@ def attachment_routes(app: FastAPI, keystone: Keystone) -> None:
         data = await body_within(request, store.config.max_bytes, "files.refused", "a file")
         return await store.add(thread_key(principal, thread_id), name, data)
 
-    @app.get("/threads/{thread_id}/attachments/{file_id}")
-    async def download(thread_id: str, file_id: str, principal: Chat) -> FileResponse:
+    @app.get("/threads/{thread_id}/attachments/{file_id}", response_class=FileResponse)
+    async def download(thread_id: str, file_id: str, principal: Chat, preview: bool = False) -> Any:
+        """The file; with `?preview=true` what was read in it."""
+        if preview:
+            return as_shown(store.document(thread_key(principal, thread_id), file_id), keystone.display)
         return sent_as_file(store, thread_key(principal, thread_id), file_id)
 
     @app.delete("/threads/{thread_id}/attachments/{file_id}")
@@ -80,9 +85,13 @@ def artifact_routes(app: FastAPI, keystone: Keystone) -> None:
     async def made(thread_id: str, principal: Chat) -> list[Artifact]:
         return store.list(thread_key(principal, thread_id))
 
-    @app.get("/threads/{thread_id}/artifacts/{artifact_id}/files/{name}")
-    async def artifact_file(thread_id: str, artifact_id: str, name: str, principal: Chat) -> FileResponse:
+    @app.get("/threads/{thread_id}/artifacts/{artifact_id}/files/{name}", response_class=FileResponse)
+    async def artifact_file(thread_id: str, artifact_id: str, name: str, principal: Chat, preview: bool = False
+                            ) -> Any:
+        """The file; with `?preview=true` what is in it."""
         path = store.file(thread_key(principal, thread_id), artifact_id, name)
+        if preview:
+            return await previewed(path, keystone.display)
         return FileResponse(path, filename=name, headers=AS_A_FILE)
 
     @app.delete("/threads/{thread_id}/artifacts/{artifact_id}")

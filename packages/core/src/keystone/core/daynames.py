@@ -152,6 +152,14 @@ def _names(locale: str, own: tuple[tuple[str, str], ...] = (), *, short: bool = 
                     said[DAY].index("{month}") < said[DAY].index("{day}"))
 
 
+def names_days(texts: Iterable[str], display: Display) -> bool:
+    """Whether every text is the name of a month, or every one of a weekday: they have an order without a number."""
+    said = {text.casefold().rstrip(".") for text in texts}
+    here = DayNames.of(display)
+    return any(said <= {*(name.casefold() for name in english), *(name for name, _ in own)} for english, own in (
+        ((*MONTH_NAMES, *SHORT_MONTHS), here.months), ((*WEEKDAY_NAMES, *SHORT_WEEKDAYS), here.weekdays)))
+
+
 @lru_cache(maxsize=1)
 def _others() -> DayNames:
     """All other languages as one, to find a day but not to say which it is: a name may be two months' elsewhere."""

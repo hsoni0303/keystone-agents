@@ -22,6 +22,7 @@ Every = Literal["day", "workday", "week", "month", "minutes"]
 LOOK_AHEAD_DAYS = 62
 """Every schedule has a day within two months."""
 EVERY_MINUTE, EVERY_MINUTES = phrase("every minute"), phrase("every {} minutes")
+EVERY_HOUR, EVERY_HOURS = phrase("every hour"), phrase("every {} hours")
 EVERY_DAY, EVERY_WORKDAY = phrase("every day at {times} ({zone})"), phrase("every workday at {times} ({zone})")
 EVERY_WEEK = phrase("every {days} at {times} ({zone})")
 EVERY_MONTH = phrase("every month on day {day} at {times} ({zone})")
@@ -113,6 +114,8 @@ class Schedule(BaseModel):
 
     def words(self, display: Display = DEFAULT_DISPLAY) -> str:
         """As a person reads it: "every Monday at 08:00 (Europe/London)"."""
+        if self.minutes is not None and self.minutes % 60 == 0:
+            return display.say(EVERY_HOUR) if self.minutes == 60 else display.say(EVERY_HOURS, self.minutes // 60)
         if self.minutes is not None:
             return display.say(EVERY_MINUTE) if self.minutes == 1 else display.say(EVERY_MINUTES, self.minutes)
         said = {"times": _joined([f"{t:%H:%M}" for t in self.at], display), "zone": self.timezone}

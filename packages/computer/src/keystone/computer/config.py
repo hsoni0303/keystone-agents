@@ -3,6 +3,8 @@ there. Without the section, or without an agent that asks for it, there is no co
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, StringConstraints, model_validator
@@ -11,7 +13,7 @@ from keystone.core.containers import DockerConfig
 from keystone.core.plugins import ImplSpec
 from keystone.core.strict import Strict
 
-IMAGE = "keystone-computer:1"
+IMAGE = "keystone-computer:2"
 
 
 class ContainerConfig(DockerConfig):
@@ -90,6 +92,10 @@ class ComputerConfig(Strict):
         "what asks for a human on a page: `person` does it, with the computer handed over; `ask`: the agent may try "
         "once the person says so; `agent`: it tries by itself, and hands over when it doesn't get through. Some sites "
         "forbid that and close accounts for it"))
+    own_choices: bool = Field(default=False, description=(
+        "each person sets for their own agents who deals with captchas, on which more sites they may type and click "
+        "without asking, and which sites they leave alone. It needs `preferences:`; `captchas` here is then what "
+        "counts until they choose"))
     signs_in: Literal["form", "person", "never"] = Field(default="form", description=(
         "how a person gives a password or a code: `form`: they type it into your app, and it goes past the agent into "
         "the page; `person`: they take the computer in hand and type it into the page itself; `never`: "
@@ -126,3 +132,19 @@ class ComputerConfig(Strict):
     def size(self) -> tuple[int, int]:
         width, _, height = self.screen.partition("x")
         return int(width), int(height)
+
+
+@dataclass(frozen=True)
+class OwnChoices:
+    """What a person set for the browser of their agents (`own_choices`)."""
+
+    captchas: Literal["person", "ask", "agent"]
+    trusted: Sequence[str] = ()
+    closed: Sequence[str] = ()
+
+    def over(self, config: ComputerConfig) -> ComputerConfig:
+        return config.model_copy(update={"captchas": self.captchas, "act_on": [*config.act_on, *self.trusted]})
+
+
+OWN_CHOICES = "computer_choices"
+"""The service of a run that holds them."""

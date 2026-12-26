@@ -40,7 +40,8 @@ class ToolFacts(BaseModel):
     model_config = ConfigDict(extra="ignore", frozen=True)
 
     scope: str | None = None
-    risk: Literal["read", "simulation"] = "read"
+    risk: Literal["read", "simulation", "write"] = "read"
+    """`write`: it changes something, so each call waits for the person's yes."""
     kind: Literal["view", "rows", "master"] = "view"
     batch: Batch | None = None
     paging: Paging | None = None
@@ -60,7 +61,7 @@ class ToolFacts(BaseModel):
 
 
 def has_facts(meta: dict[str, Any] | None) -> bool:
-    """Whether a keystone server described this tool (such servers serve reads and simulations only)."""
+    """Whether the server described this tool for keystone."""
     return isinstance((meta or {}).get(META_KEY), dict)
 
 

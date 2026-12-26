@@ -32,6 +32,7 @@ _A_REPORT = r"(?:analysis|report|study|dossier|deep dive|deck|presentation)"
 LONGER: tuple[str, ...] = (
     rf"(?:^|[.,;:!]\s*|\b(?:please|to|you|and|then|now|let['’]?s) ){_LOOK_INTO}",
     r"\b(?:in[- ]depth|deep research|thorough(?:ly)?|comprehensive(?:ly)?)\b",
+    r"(?:^|[.,;:!]\s*)(?!(?:what|which|who|how|is|are|does|do you|anything)\b)[^.?!;]*\bin the background\b",
     rf"\b(?:write|make|do|prepare|create|draft|give me|send me|i need|i want|i['’]d like)\b[^.?!]{{0,40}}\b{_A_REPORT} "
     r"(?:on|of|about|into|for)\b")
 AT_ONCE: tuple[str, ...] = (

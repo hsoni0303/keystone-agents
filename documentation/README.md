@@ -10,6 +10,7 @@ keystone-agents is a Python library for agents whose answers can be checked: the
 4. [Multiple leads and nesting](multiple-leads-and-nesting.md): several entry agents, teams inside teams, a lead used as a member.
 5. [Members that work together](working-together.md): ask a member again, notes between members, a board of the team's work.
 
+- [Which model for what](models.md): the chat model and the two for speech, and those we tested with.
 - [Tools](tools.md): ready-made ones, your own, from MCP servers, and an MCP server from your API.
 - [The same work for each of many things](workflows.md): a lead writes it down in phases, and code gives each row of a list to a member.
 - [Deep research](research.md): a question that takes many sources, looked into over several rounds, on evidence found again in its source.

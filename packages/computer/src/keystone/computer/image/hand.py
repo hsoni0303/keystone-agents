@@ -1,6 +1,6 @@
 """What works the computer from inside: it starts the screen and the browser, and does what keystone asks, one request
-at a time. It uses nothing of keystone: this file and `browser.py` and `screen.py` beside it are all there is on the
-machine.
+at a time for each chat. It uses nothing of keystone: this file and `browser.py` and `screen.py` beside it are all
+there is on the machine.
 
 `hand.py serve` runs for as long as the machine does. `hand.py ask` sends it one request (JSON on standard input) and
 prints the answer; `hand.py view` joins standard input and output to the screen (VNC); `hand.py link` carries the way to
@@ -10,19 +10,21 @@ are for the buttons of the dock. None of them opens a port that could be reached
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
 import signal
 import sys
 import tty
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
 sys.path.append(str(Path(__file__).parent))  # `python -I` leaves it out
 
 import screen
-from browser import PROXY_PORT, Browser
+from browser import PROXY_PORT, Browser, Desk
 from link import Link
 from screen import Refused
 
@@ -32,6 +34,10 @@ NET = Path(os.environ.get("KEYSTONE_NET", "/run/net/net.sock"))
 LONGEST = 64 * 1024 * 1024
 TERMINAL = b"TERMINAL * HTTP/1.1\r\n\r\n"
 """What asks keystone for a terminal where commands run. No page can have a browser say this: it always names a site."""
+ON_A_PAGE = {"look", "open", "act", "secret", "where"}
+"""What a chat does on its own page (`who`), while others do so on theirs."""
+ON_ALL = {"screen", "point", "where", "handed", "show", "leave"}
+"""What the whole machine is needed for: it waits until nobody is on a page."""
 A_CAPTCHA = "a captcha asks for a human there, and it was left alone"
 
 
@@ -41,17 +47,26 @@ class Hand:
         self.one = asyncio.Lock()
 
     async def answer(self, asked: dict[str, Any]) -> dict[str, Any]:
-        do = asked.pop("ask")
+        do, who = asked.pop("ask"), asked.pop("who", None) or ""
         self.browser.way = asked.pop("way", None) or self.browser.way
-        known = {"look", "open", "act", "secret", "screen", "point", "where", "handed", "show"}
-        if do not in known:
+        if do == "glance":
+            return {"picture": base64.b64encode(await self.browser.desk(who).glance()).decode()}
+        if do in ON_A_PAGE and not asked.get("screen"):
+            async with self.one:  # nobody has the whole of it now
+                desk = self.browser.desk(who)
+            async with desk.lock:
+                return dict(await getattr(self, f"do_{do}")(desk, **asked))
+        if do not in ON_ALL:
             raise Refused(f"there is no '{do}' here")
-        found: dict[str, Any] = await getattr(self, f"do_{do}")(**asked)
-        return found
+        async with self.one, AsyncExitStack() as others:
+            for desk in list(self.browser.desks.values()):
+                await others.enter_async_context(desk.lock)
+            return dict(await getattr(self, f"do_{do}")(self.browser.desk(who or self.browser.front), **asked))
 
-    async def do_where(self, steps: list[dict[str, Any]] | None = None, screen: bool = False) -> dict[str, Any]:
+    async def do_where(self, desk: Desk, steps: list[dict[str, Any]] | None = None, screen: bool = False
+                       ) -> dict[str, Any]:
         """The page's address, and whether these steps would answer a captcha as things are now."""
-        page, asks = self.browser.page, self.browser.asks_there if screen else self.browser.asks_for_human
+        page, asks = desk.page, desk.asks_there if screen else desk.asks_for_human
         captcha = False
         for step in steps or ():
             try:
@@ -60,21 +75,25 @@ class Hand:
                 continue
         return {"url": page.url if page is not None else None, "captcha": captcha}
 
-    async def do_handed(self, to: str) -> dict[str, Any]:
+    async def do_handed(self, _: Desk, to: str) -> dict[str, Any]:
         """The person took the machine in hand, or gave it back."""
         await self.browser.handed(to)
         return {}
 
-    async def do_show(self) -> dict[str, Any]:
-        await self.browser.show()
+    async def do_show(self, desk: Desk, raised: bool = True) -> dict[str, Any]:
+        await self.browser.show(desk.who, raised=raised)
         return {}
 
-    async def do_look(self, html: bool = False) -> dict[str, Any]:
-        return await self.browser.seen(html=html)
+    async def do_leave(self, desk: Desk) -> dict[str, Any]:
+        await self.browser.leave(desk.who)
+        return {}
 
-    async def do_open(self, url: str, html: bool = False) -> dict[str, Any]:
+    async def do_look(self, desk: Desk, html: bool = False) -> dict[str, Any]:
+        return await desk.seen(html=html)
+
+    async def do_open(self, desk: Desk, url: str, html: bool = False) -> dict[str, Any]:
         """`html`: the page's own markup as well, for a reader that knows it."""
-        page = await self.browser.open()
+        page = await desk.open()
         wrong = None
         try:
             answer = await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
@@ -84,13 +103,13 @@ class Hand:
             if "Download is starting" in wrong:
                 wrong = None
                 await asyncio.sleep(1)
-        return await self.browser.seen(html=html) | {"wrong": wrong}
+        return await desk.seen(html=html) | {"wrong": wrong}
 
-    async def do_act(self, steps: list[dict[str, Any]], site: str | None = None, captcha: bool = False
+    async def do_act(self, desk: Desk, steps: list[dict[str, Any]], site: str | None = None, captcha: bool = False
                      ) -> dict[str, Any]:
         """`site`: the only one these steps are meant for; when the page is another by now, nothing is done.
         `captcha`: they may answer one."""
-        page = await self.browser.open()
+        page = await desk.open()
         done, wrong = 0, None
         for step in steps:
             here = re.sub(r"^[a-z]+://([^/:]+).*$", r"\1", page.url, flags=re.DOTALL)
@@ -98,9 +117,9 @@ class Hand:
                 wrong = f"the page is on {here} now, not on {site}"
                 break
             try:
-                if not captcha and await self.browser.asks_for_human(step):
+                if not captcha and await desk.asks_for_human(step):
                     raise Refused(A_CAPTCHA)
-                await self.browser.act(step)
+                await desk.act(step)
             except Refused as exc:
                 wrong = str(exc)
                 break
@@ -108,25 +127,32 @@ class Hand:
                 wrong = re.split(r"\nCall log", str(exc))[0].strip()[:400]
                 break
             done += 1
-            await self.browser.settle()
-            page = self.browser.page or await self.browser.open()
-        return await self.browser.seen() | {"done": done, "wrong": wrong}
+            await desk.settle()
+            page = await desk.open()
+        return await desk.seen() | {"done": done, "wrong": wrong}
 
-    async def do_secret(self, ref: str, value: str) -> dict[str, Any]:
-        await self.browser.secret(ref, value)
+    async def do_secret(self, desk: Desk, ref: str, value: str) -> dict[str, Any]:
+        await desk.secret(ref, value)
         return {}
 
-    async def do_screen(self) -> dict[str, Any]:
+    async def do_screen(self, desk: Desk) -> dict[str, Any]:
+        await self._in_front(desk)
         return await screen.picture()
 
-    async def do_point(self, steps: list[dict[str, Any]], captcha: bool = False) -> dict[str, Any]:
+    async def _in_front(self, desk: Desk) -> None:
+        """The screen is one: whoever looks at it or uses it has their page there."""
+        if desk.who != self.browser.front:
+            await self.browser.show(desk.who, raised=False)
+
+    async def do_point(self, desk: Desk, steps: list[dict[str, Any]], captcha: bool = False) -> dict[str, Any]:
         """Mouse and keyboard, for what is no web page. Places are pixels."""
+        await self._in_front(desk)
         done, wrong, hit = 0, None, []
         for step in steps:
             try:
-                if not captcha and await self.browser.asks_there(step):
+                if not captcha and await desk.asks_there(step):
                     raise Refused(A_CAPTCHA)
-                hit += await self._point(step)
+                hit += await self._point(desk, step)
             except Refused as exc:
                 wrong = str(exc)
                 break
@@ -135,20 +161,19 @@ class Hand:
         await asyncio.sleep(0.5)
         return await screen.picture() | {"done": done, "wrong": wrong, "hit": hit}
 
-    async def _point(self, step: dict[str, Any]) -> list[str]:
+    async def _point(self, desk: Desk, step: dict[str, Any]) -> list[str]:
         """What of a web page it pointed at, as far as that can be said."""
         do, place = step["do"], [str(step["x"]), str(step["y"])] if step.get("x") is not None else []
         if place:
             await screen.point_to(place)
-        on = await self.browser.under(place) if place and do != "drag" else ""
+        on = await desk.under(place) if place and do != "drag" else ""
         await screen.use(step)
         return [f"{do} on {on}"] if on else []
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             asked = json.loads(await reader.readline())
-            async with self.one:
-                answer = await self.answer(asked)
+            answer = await self.answer(asked)
         except Refused as exc:
             answer = {"error": str(exc)}
         except Exception as exc:

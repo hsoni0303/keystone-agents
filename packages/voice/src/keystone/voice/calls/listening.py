@@ -49,6 +49,7 @@ class Turn:
     """They began while the call spoke."""
     quiet: float
     """Seconds since they were done."""
+    sound: bytes = b""
 
 
 @dataclass
@@ -144,8 +145,7 @@ class Listening:
             self._look = None
 
     def _take(self, heard: Heard) -> Turn:
-        turn = Turn(heard, self.over_us, self.turns.quiet)
+        quiet = self.turns.quiet
         self._forget()
-        self.turns.take()
-        return turn
+        return Turn(heard, self.over_us, quiet, self.turns.take())
 

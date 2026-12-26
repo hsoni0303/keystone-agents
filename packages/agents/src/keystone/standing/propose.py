@@ -21,6 +21,7 @@ from keystone.core.principal import Principal, thread_key
 from keystone.core.references import BRACED, resolve, unresolved_reason
 from keystone.core.run import RunContext, current
 from keystone.core.standing import Schedule, StandingAgent, StandingError, Weekday, zone
+from keystone.core.state import WITHHELD
 from keystone.core.tooling import Runtime, messages_of, problems_said, with_meta, with_runtime
 from keystone.core.units import is_number
 from keystone.standing.recipes import recipe_of, team_tools
@@ -33,7 +34,7 @@ from keystone.standing.triggers import (
     kept_trigger,
     trigger_of,
 )
-from keystone.tools import PROPOSE_STANDING
+from keystone.tools import MAKE_AGENT, PROPOSE_STANDING
 from keystone.tools.period import day_of
 from keystone.verify.numbers import written_numbers
 from keystone.verify.typed import allowed_numbers
@@ -213,18 +214,37 @@ async def _place(channels: Places | None, person: Principal, name: str | None) -
     return str(found.id)
 
 
+def _makes(standing: Standing, ctx: RunContext) -> bool:
+    """Whether the agent can make one for the person here."""
+    spec = standing.keystone.agents[ctx.frame.agent]
+    return MAKE_AGENT in {*spec.directs, *spec.tool_names()} - {*(ctx.service(WITHHELD) or ())}
+
+
 def propose_tool(standing: Standing) -> BaseTool:
     form: type[Proposal] = Following if standing.feeds else Proposal
+    at_once, more = standing.config.from_chat == "allow", dict[str, Any]()
+    if at_once:
+        more["asked_for"] = (bool, Field(default=False, description=(
+            "true: the person asked for this themselves, and it runs from now on; false: it is your idea, and waits "
+            "for their yes")))
     if steps := standing.keystone.builder.depths:
-        form = create_model("Deep", __base__=form, depth=(str | None, Field(default=None, description=(
-            f"how deep it works each time, one of: {', '.join(steps)}. Only when the person asks for more or less"))))
+        more["depth"] = (str | None, Field(default=None, description=(
+            f"how deep it works each time, one of: {', '.join(steps)}. Only when the person asks for more or less")))
+    if more:
+        form = create_model("Asked", __base__=form, **more)
 
     async def propose_standing_agent(runtime: Runtime, **fields: Any) -> tuple[str, dict[str, Any]]:
         ctx = current(runtime)
         asked = form.model_validate({k: v for k, v in fields.items() if v is not None})
+        keeps_watch = asked.tell == "changes" and asked.when != "once" and getattr(asked, "asked_for", True)
+        if keeps_watch and _makes(standing, ctx):
+            return refused(f"Not proposed: to keep watch over something is the job of an agent. Call {MAKE_AGENT}: it "
+                           "takes the same times and lines, and stays with it")
         work = Proposing(standing, ctx, runtime, asked)
         channels: Places | None = standing.keystone.services.get("channels")
         try:
+            if standing.config.from_chat == "never":
+                raise StandingError("agents set nothing up here", fix="tell the person where they can do so themselves")
             goal, trigger = work.goal(), work.trigger()
             place = await _place(channels, ctx.principal, asked.channel)
             made = await standing.propose(ctx.principal, {
@@ -233,6 +253,8 @@ def propose_tool(standing: Standing) -> BaseTool:
                 warnings=work.warnings)
             if channels is not None and place is not None:
                 await channels.put(ctx.principal, thread_key(ctx.principal, made.chat), place)
+            if at_once and getattr(asked, "asked_for", False) and not made.asks:
+                made = await standing.confirm(ctx.principal, made.id)
         except KeystoneError as exc:
             return refused(f"Not proposed: {exc.advice}")
         return proposed(ctx, made, standing.words(made), PROPOSE_STANDING, [asked.watch] if asked.watch else [])
@@ -242,7 +264,10 @@ def propose_tool(standing: Standing) -> BaseTool:
         response_format="content_and_artifact",
         description="Propose something that runs by itself later: a check at set times, a reminder, or a watch on a "
                     "figure or list you hold. Use it when the person asks to be told, reminded or kept up to date. To "
-                    "watch a figure or list, read it first. The person confirms it; you can't."
+                    "watch a figure or list, read it first. If you have make_agent, what has to be watched is the job "
+                    "of an agent: use that instead. " + (
+                        "What they asked for runs at once (`asked_for`); an idea of yours waits for their yes."
+                        if at_once else "The person confirms it; you can't.")
                     + (f" What can be followed with `updates`: {', '.join(standing.feeds)}." if standing.feeds else ""))
     return with_meta(tool, kind="keystone", holds=True, needs_person=True, does="arranges")
 
@@ -255,6 +280,10 @@ def proposed(ctx: RunContext, made: StandingAgent, runs: str, tool: str, derived
                   derived_from=derived_from)
     ctx.emit("standing.proposed", standing={"id": made.id, "title": made.name, "kind": made.kind,
                                             "runs": runs, "ref": result.id})
+    if made.state == "on":
+        return view_of(ctx, result, note=" ".join([
+            "It runs from now on, as the person asked, and they see it with your answer. Say in a sentence what it "
+            "does, when, and that they hear from you then.", *made.warnings]))
     return view_of(ctx, result, note=" ".join([
         "A proposal, shown to the person with your answer: nothing runs until they confirm it there. Say what it "
         "would do and when, and that it waits for them to confirm. Don't say that it is set up.", *made.warnings]))

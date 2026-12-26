@@ -42,6 +42,8 @@ class Placed:
     """How deep its agent was asked to work (`depth:`)."""
     chat: tuple[str, ...] = ()
     """The last messages of the chat it was opened from, where it was given them."""
+    after: tuple[str, ...] = ()
+    """The chats whose results its work needs: it begins once they have ended."""
     created_at: datetime = field(default_factory=utcnow)
 
 
@@ -169,7 +171,7 @@ class ChannelsHere:
 
 
 CHANNEL = "id, owner, name, about, by_agent, archived, created_at"
-PLACED = "thread, owner, channel, by_agent, asked_in, run_id, said, depth, chat, created_at"
+PLACED = "thread, owner, channel, by_agent, asked_in, run_id, said, depth, chat, after, created_at"
 SETTABLE = ("name", "about", "archived")
 # ruff: noqa: S608 - the only text put into these queries is CHANNEL, PLACED, SETTABLE and fixed conditions
 
@@ -220,10 +222,11 @@ class LastingChannels:
 
     async def open(self, placed: Placed) -> bool:
         return bool(await self.storage.do(
-            f"INSERT INTO keystone_placed ({PLACED}) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            f"INSERT INTO keystone_placed ({PLACED}) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (thread) DO NOTHING", (
                 placed.thread, placed.owner, placed.channel, placed.by_agent, placed.asked_in, placed.run_id,
-                as_json(placed.said), placed.depth, as_json(placed.chat), placed.created_at)))
+                as_json(placed.said), placed.depth, as_json(placed.chat),
+                as_json(placed.after), placed.created_at)))
 
     async def put(self, thread: str, owner: str, channel: str | None) -> None:
         await self.storage.do("INSERT INTO keystone_placed (thread, owner, channel) VALUES (%s, %s, %s) "
@@ -258,5 +261,5 @@ class LastingChannels:
 
 
 def _placed(row: dict[str, Any]) -> Placed:
-    kept: dict[str, Any] = {**row, "said": tuple(row["said"]), "chat": tuple(row["chat"])}
+    kept: dict[str, Any] = {**row, "said": tuple(row["said"]), "chat": tuple(row["chat"]), "after": tuple(row["after"])}
     return Placed(**kept)

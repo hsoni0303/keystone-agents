@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from collections.abc import Callable, Sequence
+from html import unescape
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -58,8 +59,8 @@ SEARCH_PROVIDERS: Registry[ProviderFactory] = registry("web_search_providers")
 def _hit(title: Any, url: Any, snippet: Any = "", published: Any = None) -> SearchHit | None:
     if not url:
         return None
-    text = " ".join(str(snippet or "").split())
-    return SearchHit(title=str(title or url), url=str(url), snippet=text[:SNIPPET_CHARS],
+    text = " ".join(unescape(str(snippet or "")).split())
+    return SearchHit(title=unescape(str(title or url)), url=str(url), snippet=text[:SNIPPET_CHARS],
                      published=str(published) if published else None)
 
 
@@ -111,8 +112,13 @@ class SearXNG(HttpProvider):
         if query.recency:
             params["time_range"] = self.RANGES[query.recency]
         data = await self._send("GET", f"{self.url}/search", params=params)
-        return _hits([_hit(r.get("title"), r.get("url"), r.get("content"), r.get("publishedDate"))
-                      for r in data.get("results") or []], query.max_results)
+        found = data.get("results") or []
+        if not found and (silent := data.get("unresponsive_engines")):
+            raise SearchFailedError(
+                "SearXNG could not search: " + ", ".join(f"{name} ({why})" for name, why in silent),
+                fix="try again in some minutes, switch on more engines in its settings.yml, or name a second provider")
+        return _hits([_hit(r.get("title"), r.get("url"), r.get("content"), r.get("publishedDate")) for r in found],
+                     query.max_results)
 
 
 class Tavily(HttpProvider):

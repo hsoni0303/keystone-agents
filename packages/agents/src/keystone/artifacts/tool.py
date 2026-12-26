@@ -12,11 +12,14 @@ from pydantic import Field, create_model
 from keystone.artifacts.kinds import ArtifactError
 from keystone.artifacts.maker import Artifacts, Order, as_held
 from keystone.core.errors import KeystoneError
-from keystone.core.holding import refused, view_of
+from keystone.core.holding import hold, refused, view_of
 from keystone.core.references import find_result, resolve, unresolved_reason
 from keystone.core.results import Result
 from keystone.core.run import RunContext, current
+from keystone.core.state import person_words
 from keystone.core.tooling import Runtime, messages_of, own_tool
+from keystone.core.units import is_number
+from keystone.verify.numbers import given_numbers
 
 NAME = "make_artifact"
 ARTIFACT_TOOLS = frozenset({NAME})
@@ -40,6 +43,17 @@ def _sources(ctx: RunContext, sources: list[str]) -> list[str]:
         if resolve(ref, ctx.results) is None:
             raise ArtifactError(unresolved_reason(ref, ctx.results))
     return refs
+
+
+def _given(ctx: RunContext, runtime: Any, rows: list[dict[str, str | float]]) -> str:
+    """A list that the person wrote in the chat, held as any other: its reference. No figure in it may be another."""
+    said = {n for text in [*person_words(ctx, messages_of(runtime)), str(ctx.service("question") or "")]
+            for n in given_numbers(text, ctx.display)}
+    other = sorted({str(v) for row in rows for v in row.values() if is_number(v) and float(v) not in said})
+    if other:
+        raise ArtifactError(f"the person wrote no {', '.join(other[:6])}",
+                            fix="`rows` is for their own figures; get others with a tool, and name them in `sources`")
+    return f"{hold(ctx, {'rows': rows}, kind='list', source='given').id}.rows"
 
 
 def _held(ctx: RunContext) -> str:
@@ -89,17 +103,21 @@ def make_artifact_tool(artifacts: Artifacts) -> BaseTool:
         sources=(list[str], Field(default_factory=list, description=(
             "the held results it is made from, by reference: every list and figure it needs, e.g. ['q1.rows', "
             "'c1.value']"))),
+        rows=(list[dict[str, str | float]], Field(default_factory=list, description=(
+            "figures that the person wrote in the chat, as a list to make it from, instead of `sources`: "
+            '[{"month": "Jan", "sold": 15}, …]'))),
         title=(str | None, Field(default=None, description="its title, when that matters")),
         revises=(str | None, Field(default=None, description="an artifact of this chat to change, e.g. art1; `brief` "
                                                              "then says what changes")))
 
     async def make_artifact(kind: str, brief: str, runtime: Runtime, sources: list[str] | None = None,
-                            title: str | None = None, revises: str | None = None) -> tuple[str, dict[str, Any]]:
+                            rows: list[dict[str, str | float]] | None = None, title: str | None = None,
+                            revises: str | None = None) -> tuple[str, dict[str, Any]]:
         ctx = current(runtime)
         try:
             before = _earlier(ctx, revises) if revises else None
-            refs = _sources(ctx, sources or [])
-            if not refs and before is None and (held := _held(ctx)):
+            refs = _sources(ctx, sources or []) + ([_given(ctx, runtime, rows)] if rows else [])
+            if artifacts.kind(kind).from_data and not refs and before is None and (held := _held(ctx)):
                 raise ArtifactError("say what it is made from", fix=f"name in `sources` what it needs of: {held}")
             made_from = [as_held(before, ref) for ref in before.args.get("sources") or []] if before else []
             order = Order(artifacts.kind(kind), brief, refs or made_from, title,
@@ -114,7 +132,11 @@ def make_artifact_tool(artifacts: Artifacts) -> BaseTool:
                                          + (f" All it was made to hold: {inside}. What your brief asked for and this "
                                             "does not show is not in the file: do not say it is." if inside else ""))
 
+    pictures = [name for name, kind in artifacts.kinds.items() if kind.in_chat]
+    seen = (f"A picture ({', '.join(pictures)}) stands in the chat among your words: make one, asked or not, where it "
+            "explains faster than a paragraph would. " if pictures else "")
     about = "\n".join(f"- {name}: {kind.about}" for name, kind in artifacts.kinds.items())
     return own_tool(make_artifact, schema=args, holds=True, long={"kind": ["slides", "workbook"]}, description=(
-        "Make a file for the person from held results. Get the data first. Make one only when the person "
-        f"asks for a file, or a kind of file, or for something to send or print. Kinds:\n{about}"))
+        "Make something to look at or to take along. Make what the answer needs and nothing more: most need words "
+        f"only. {seen}What is to be kept, handed out, sent, printed or used is a file of its own: make it when that is "
+        f"what the person wants. Get the data first. Kinds:\n{about}"))

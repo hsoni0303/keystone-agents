@@ -141,6 +141,26 @@ async def test_the_work_goes_to_the_agent_asked_for_at_that_depth() -> None:
         assert steps["depth"] == ["normal", "thorough"]
 
 
+@pytest.mark.parametrize(("place", "opens", "said"), [("jobs", True, "“Jobs” is open"),
+                                                      ("Nowhere", False, "There are: Jobs, Notes")])
+async def test_it_knows_what_is_open_and_opens_another_place(place: str, opens: bool, said: str) -> None:
+    async with Office([call("open_screen", place=place), "There."], more={"tools": ["open_screen"]}).open() as office:
+        events = await office.ask("Show me the jobs", screen={
+            "at": "Bots", "shows": "Fare watch", "places": ["Jobs", "Notes"]})
+        assert ('"keystone.screen.open"' in events) is opens
+        assert "Bots: Fare watch" in shown(office.front.seen[0])
+        assert said in shown(office.front.seen[-1])
+
+
+def test_only_the_assistant_is_told_how_one_works() -> None:
+    office = Office([], more={"role": "assistant"})
+    told = {name: office.keystone.builder.prompt_for(office.keystone.agent(name)) for name in ("desk", "analyst")}
+    assert "What they tell you to do, you do" in told["desk"]
+    assert "with open_thread" in told["desk"]
+    assert "make_agent" not in told["desk"], "only what it has a tool for"
+    assert "own assistant" not in told["analyst"]
+
+
 async def test_how_long_such_work_takes_is_known_after_five() -> None:
     front = [call("open_thread", title="Loans", agent="analyst"), "Under way."]
     async with Office(front, ["It rained."] * 6).open() as office:
@@ -355,6 +375,17 @@ async def _is(so: bool) -> bool:
     return so
 
 
+async def test_a_job_that_is_only_proposed_is_not_paused() -> None:
+    front = [call("propose_standing_agent", name="Daily letters", goal="Count the letters", when="schedule",
+                  every="day", at=["08:00"]), "It waits for your yes.",
+        call("change_work", changes=[{"name": "letters", "change": "stop"}]), "It does not run yet."]
+    hands = {"tools": [*HANDS["tools"], "propose_standing_agent"]}
+    async with Office(front, more=hands).open() as office:
+        await office.ask("Count the letters every day")
+        await office.ask("Pause that one")
+        assert "“Daily letters” does not run yet" in shown(office.front.seen[-1])
+
+
 @pytest.mark.parametrize("yes", [True, False])
 async def test_a_job_changes_on_the_persons_yes(yes: bool) -> None:
     front = [call("change_work", changes=[{"name": "letters", "change": "change", "at": ["09:00"],
@@ -511,12 +542,12 @@ async def test_longer_work_goes_to_a_chat_of_its_own() -> None:
              call("shelf"), "They are empty."]
     async with Office(front, ["Loans rose."], more=ASSISTANT | {"tools": [*HANDS["tools"], shelf]}, **SENDS_ON
                       ).open() as office:
-        await office.ask("Analyse the loans")
+        await office.ask("Analyse the loans", chat="desk")
         assert shown(office.front.seen[1]).count("Not done: this is longer work") == 2
         assert "Not done: the chat you opened does this work" in shown(office.front.seen[3])
         assert looked == []
         await office.ended()
-        await office.ask("What is on the shelves?")
+        await office.ask("What is on the shelves?", chat="desk")
         assert looked == ["book"]
 
 
@@ -527,11 +558,19 @@ async def test_the_answer_itself_is_never_held_back() -> None:
         assert "It is under way." in await office.ask("Analyse the loans")
 
 
+async def test_longer_work_is_done_where_it_was_asked_for_in_another_chat() -> None:
+    shelf, looked = looks_up()
+    hands = ASSISTANT | {"tools": [*HANDS["tools"], shelf]}
+    async with Office([call("shelf"), "They are empty."], more=hands, **SENDS_ON).open() as office:
+        await office.ask("Analyse the loans", chat="loans")
+        assert looked == ["book"]
+
+
 async def test_nobody_ends_without_an_answer() -> None:
     shelf, looked = looks_up()
     front = [call("shelf"), call("shelf"), "They are empty."]
     async with Office(front, more=ASSISTANT | {"tools": [*HANDS["tools"], shelf]}, **SENDS_ON).open() as office:
-        assert "They are empty." in await office.ask("Analyse the loans")
+        assert "They are empty." in await office.ask("Analyse the loans", chat="desk")
         assert looked == ["book"]
 
 
@@ -540,7 +579,7 @@ async def test_what_is_long_by_nature_is_never_made_in_the_assistants_chat(more:
     shelf, looked = looks_up(long={"kind": ["map"]})
     front = [call("shelf", kind="map"), call("shelf"), "They are empty."]
     async with Office(front, more=more | {"tools": [*HANDS["tools"], shelf]}, **SENDS_ON).open() as office:
-        await office.ask("Show me the map")
+        await office.ask("Show me the map", chat="desk")
         assert looked == ran
 
 
@@ -812,3 +851,102 @@ async def test_a_chat_an_agent_opened_opens_no_other() -> None:
         await office.ended()
         assert len((await office.get("/work"))["work"]) == 1
         assert "you were not given open_thread" in shown(office.back.seen[1])
+
+
+def told_of(name: str, **more: Any) -> Any:
+    return call("open_thread", title=name, about=name, agent="analyst", **more)
+
+
+async def test_a_piece_begins_when_those_before_it_have_ended_and_gets_what_they_found() -> None:
+    front = [calls(("open_thread", {"title": "Rain", "about": "the rain", "agent": "analyst"}),
+                   ("open_thread", {"title": "Both", "about": "what follows", "agent": "analyst", "after": ["Rain"]})),
+             "Under way."]
+    async with Office(front, [call("dig"), "It rained for nine days.", "So stay in."]).open() as office:
+        await office.ask("Look into the rain, and then what follows")
+
+        async def at_it() -> Any:
+            return len(office.back.seen) == 1
+
+        await office.until(at_it)
+        both, rain = await office.work()
+        assert (both["title"], both["status"], both["after"]) == ("Both", None, [rain["id"]])
+        assert len(office.back.seen) == 1
+        office.gate.set()
+        await office.ended(2)
+        assert "It rained for nine days." in shown(office.back.seen[2])
+
+
+async def test_a_piece_goes_on_without_one_that_was_stopped() -> None:
+    front = [told_of("Rain"), told_of("Both", after=["Rain"]), "Under way."]
+    async with Office(front, [call("dig"), "Nothing to go by."]).open() as office:
+        await office.ask("Look into the rain, and then what follows")
+        rain = await office.begun()
+        await office.post(f"/threads/{rain['id']}/runs/{rain['run_id']}/cancel")
+        await office.ended(2)
+        assert "“Rain”: there is no result, it was stopped" in shown(office.back.seen[1])
+
+
+async def test_a_piece_that_needs_what_nobody_opened_is_refused() -> None:
+    async with Office([told_of("Both", after=["Rain"]), "No."]).open() as office:
+        await office.ask("Look into what follows")
+        assert "nothing is called 'Rain'" in shown(office.front.seen[1])
+        assert await office.work() == []
+
+
+CHATS = {"tools": ["open_thread", "read_chats", "change_chats"]}
+
+
+def changing(*changes: tuple[str, str]) -> Any:
+    return call("change_chats", changes=[{"name": name, "change": change, "title": "Rain in May"}
+                                         for name, change in changes])
+
+
+async def test_the_assistant_finds_a_chat_and_reads_what_came_of_it() -> None:
+    front = ["It rained and rained.", "Soup.", call("read_chats"), call("read_chats", name="rain"), "For long."]
+    async with Office(front, more=CHATS).open() as office:
+        await office.ask("How long did the rain last?", chat="rain")
+        await office.ask("Tell me of Loch Ness", chat="secret", incognito=True)
+        await office.ask("What did I hear about the weather?")
+        listed, read = shown(office.front.seen[3]), shown(office.front.seen[4])
+        assert "How long did the rain last?" in listed
+        assert "Loch Ness" not in listed
+        assert "It rained and rained." in read
+
+
+async def test_the_assistant_tidies_chats_and_asks_before_it_deletes() -> None:
+    front = ["For long.", "Leek.", changing(("the rain", "rename"), ("the rain", "pin"), ("the soup", "delete")),
+             "Done."]
+    async with Office(front, more=CHATS).open() as office:
+        await office.ask("How long did the rain last?", chat="rain")
+        await office.ask("What is in the soup?", chat="soup")
+        assert "Delete the chat “What is in the soup?” for good?" in await office.ask("Tidy my chats")
+        assert len((await office.get("/threads"))["chats"]) == 3
+        await office.answer("Yes")
+        found = {c["id"]: c for c in (await office.get("/threads"))["chats"]}
+        assert set(found) == {"rain", "talk"}
+        assert (found["rain"]["title"], found["rain"]["pinned"]) == ("Rain in May", True)
+
+
+async def test_nothing_is_changed_when_a_name_fits_several_chats() -> None:
+    front = ["For long.", "Not at all.", changing(("the rain", "archive")), "Which one?"]
+    async with Office(front, more=CHATS).open() as office:
+        await office.ask("How long did the rain last in May?", chat="may")
+        await office.ask("How long did the rain last in June?", chat="june")
+        await office.ask("Put the rain away")
+        assert "several are called something like 'the rain'" in shown(office.front.seen[3])
+        assert len((await office.get("/threads"))["chats"]) == 3
+
+
+RESEARCHES: dict[str, Any] = {"research": {"ask": "never"}}
+
+
+async def test_deep_research_leaves_the_assistants_chat_and_keeps_its_depth() -> None:
+    front = [call("read_chats"), call("open_thread", title="Pier", agent="analyst"), "Under way."]
+    async with Office(front, ["It was rebuilt."], more={**CHATS, "role": "assistant"}, analyst=RESEARCHES,
+                      channels={"long_work": "send_on"}).open() as office:
+        steps = {c["id"]: c.get("steps") for c in await office.get("/capabilities")}
+        assert steps["depth"] == ["research"]
+        await office.ask("What became of the old pier?", depth="research")
+        [work] = await office.ended()
+        assert (work["title"], work["depth"]) == ("Pier", "research")
+        assert "calls it first, before any other look-up" in shown(office.back.seen[0])

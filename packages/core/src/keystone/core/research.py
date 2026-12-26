@@ -11,9 +11,10 @@ from keystone.core.strict import Strict
 
 class ResearchSettings(Strict):
     web: bool = Field(default=True, description="searches the web and reads pages, with what `web:` sets up")
-    watched: bool = Field(default=False, description=(
+    watched: bool | Literal["needed"] = Field(default=False, description=(
         "the pages are opened in the browser of the person's computer (`computer:`), one after the other, where the "
-        "person can watch; at a check for persons they are asked to get through it, for three minutes at most"))
+        "person can watch; at a check for persons they are asked to get through it, for three minutes at most. "
+        "`needed`: only those that a plain reader is refused, or that show it no text"))
     knowledge: list[str] = Field(default_factory=list, description="collections of documents that are searched too")
     member: str | None = Field(default=None, description=(
         "a member that looks into each question as well, with tools of its own: for a database, or a service"))

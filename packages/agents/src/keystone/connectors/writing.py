@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from keystone.connectors.sending import rewritten
-from keystone.core.addresses import GivenAddresses, safe_text
 from keystone.core.connectors import (
     Connection,
     ConnectorError,
@@ -23,14 +22,13 @@ from keystone.core.connectors import (
 )
 from keystone.core.errors import KeystoneError
 from keystone.core.holding import hold, refused, view_of
-from keystone.core.references import BRACED, find_result, resolve, strings
-from keystone.core.render import render
+from keystone.core.references import find_result, resolve, strings
 from keystone.core.run import RunContext
 from keystone.core.state import person_words
 from keystone.core.tooling import messages_of, problems_said
 from keystone.core.words import phrase
 from keystone.tools import SEARCH_MAIL
-from keystone.verify.leaving import settled
+from keystone.verify.leaving import written_out
 from keystone.verify.numbers import given_numbers
 from keystone.verify.typed import Quoted, allowed_numbers
 
@@ -72,17 +70,10 @@ class Writing:
 
     def words(self, what: str, text: str) -> str:
         """A text with its references filled in. It leaves this place, so every figure and link in it has a source."""
-        text, wrong = settled(text, self.ctx, self.typed, self.refs)
-        if wrong:
-            raise ConnectorError("; ".join(wrong).replace(" is typed", f" is typed in the {what}"),
-                                 fix="a number that stands in what you quote: name that in `quoted_from`")
-        shown = render(text, self.ctx.results, self.ctx.display)
-        if shown.unresolved:
-            raise ConnectorError(f"{{{shown.unresolved[0]}}} in the {what} names no figure or text that is held")
-        self.refs += BRACED.findall(text)
-        if lost := safe_text(shown.text, GivenAddresses(self.ctx, messages_of(self.runtime)))[1]:
-            raise ConnectorError(f"nobody gave the address {lost[0][:200]} in the {what}", fix="leave it out")
-        return shown.text.strip()
+        shown, cited = written_out(text, self.ctx, messages_of(self.runtime), self.typed, self.refs, what=what,
+                                   error=ConnectorError)
+        self.refs += cited
+        return shown
 
     def people(self, asked: Iterable[str], known: Sequence[str] = ()) -> tuple[str, ...]:
         """Those of `asked` that the person named, or that are among `known`. One that was only read somewhere is put

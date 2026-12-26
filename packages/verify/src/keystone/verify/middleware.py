@@ -499,7 +499,9 @@ class SubmitMiddleware(AgentMiddleware[SubmitState, Any, Any]):
             return None
         nudges = int(state.get("keystone_nudges") or 0)
         if nudges < self.reminders:
-            reminder = (f"Finish by calling {self.submit_name}: cite figures by reference in braces, do not type them.")
+            reminder = (f"This is no message from the person, who has not seen what you just wrote. Call "
+                        f"{self.submit_name} now with your answer to them, as if you had written nothing yet: figures "
+                        "by reference in braces, not typed, and not a word about this note.")
             return {"messages": [HumanMessage(reminder, name=REMINDER_NAME)], "keystone_nudges": nudges + 1,
                     "jump_to": "model"}
         obj = Answer(summary=last.text) if self.target == "answer" else Report(findings=[last.text])

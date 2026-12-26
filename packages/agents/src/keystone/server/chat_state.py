@@ -40,7 +40,7 @@ def chat_messages(state: Mapping[str, Any]) -> list[Any]:
         if turn is not None and turn.get("text"):
             remaining.remove(turn)
             out.append(AssistantMessage(id=answer_id(str(message.id)), role="assistant", content=str(turn["text"]),
-                                        at=turn.get("at")))
+                                        name=turn.get("by"), at=turn.get("at")))
     return out
 
 

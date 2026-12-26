@@ -75,6 +75,18 @@ def desks(*script: Any, **standing: Any) -> tuple[Keystone, Standing]:
     return keystone, Standing(keystone, config, now=lambda: START)
 
 
+@pytest.mark.parametrize(("from_chat", "asked_for", "state"), [
+    ("ask", None, ["proposed"]), ("allow", True, ["on"]), ("allow", False, ["proposed"]), ("never", None, [])])
+async def test_what_a_person_asked_for_runs_at_once_where_the_project_allows_it(
+        from_chat: str, asked_for: bool | None, state: list[str]) -> None:
+    keystone, standing = desks(call("propose_standing_agent", name="Visitors", goal="How many came?", when="schedule",
+                                    every="week", on=["monday"], **({} if asked_for is None else {
+                                        "asked_for": asked_for})), "As you say.",
+                               from_chat=from_chat)
+    await keystone.ask("Tell me every Monday how many came", user=ANA, agent="desk")
+    assert [a.state for a in await standing.page(ANA)] == state
+
+
 @pytest.mark.parametrize(("tool", "kind"), [("visitors", "gate"), ("loans", "band")])
 async def test_a_line_asked_for_in_a_chat_may_be_a_trigger_of_your_own(tool: str, kind: str) -> None:
     keystone, standing = desks(call(tool), asks_for_a_line(tool), "It waits for your yes.")
@@ -136,4 +148,8 @@ async def test_a_chat_keeps_who_answered_last_what_was_sent_meanwhile_and_its_no
         assert [(s["question"], s["text"]) for s in chat["sent_meanwhile"]] == [("q-night", "only the harbour")]
         for body in ({"title": "Roses", "thread_id": "t"}, {"title": "Tulips"}):
             await http.post("/notes", json=body)
-        assert [n["title"] for n in (await http.get("/notes?thread_id=t")).json()["notes"]] == ["Roses"]
+        [note] = (await http.get("/notes?thread_id=t")).json()["notes"]
+        assert (note["title"], note["colour"]) == ("Roses", None)
+        teal = (await http.patch(f"/notes/{note['id']}", json={"colour": "teal"})).json()
+        assert (teal["colour"], teal["updated_at"]) == ("teal", note["updated_at"]), "its place stays"
+        assert (await http.patch(f"/notes/{note['id']}", json={"colour": "beige"})).status_code == 422

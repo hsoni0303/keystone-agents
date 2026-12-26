@@ -8,6 +8,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from keystone.computer.config import OWN_CHOICES, OwnChoices
+from keystone.core.addresses import host_of
 from keystone.core.errors import KeystoneError
 from keystone.core.principal import Principal
 from keystone.core.project import settings_of
@@ -28,6 +30,9 @@ CURRENCY = re.compile(r"[A-Z]{3}")
 NOTIFY = OwnField(type="choice", options=["all", "waiting", "none"], default="all", about=(
     "what is sent to them outside the app: all that happens, only what waits for them, or nothing"))
 DAYS = OwnField(type="choices", options=list(WEEKDAYS), about="days on which nothing is sent to them")
+CAPTCHAS = OwnField(type="choice", options=["agent", "ask", "person"], about=(
+    "who deals with a page that asks for a human: their agent, their agent once they say so, or they themselves"))
+MOST_SITES = 100
 SET = "preferences"
 """The service with the settings of the run's person."""
 
@@ -70,6 +75,19 @@ def _days(value: Any) -> list[str]:
     return checked_days(DAYS.checked(value))
 
 
+def _sites(value: Any) -> list[str]:
+    """Names of sites, as people write them: `https://www.example.org/start` is `www.example.org`."""
+    if not isinstance(value, list) or len(value) > MOST_SITES or not all(isinstance(one, str) for one in value):
+        raise ValueError(f"it takes a list of at most {MOST_SITES} sites")
+    found = []
+    for one in value:
+        site = host_of(one if "://" in one else f"https://{one.strip()}")
+        if "." not in site or any(c.isspace() for c in one.strip()):
+            raise ValueError(f"'{one[:80]}' is no site: write it as `example.org`")
+        found.append(site)
+    return [*dict.fromkeys(found)]
+
+
 class Preferences:
     def __init__(self, keystone: Keystone, config: PreferencesConfig | Mapping[str, Any] | None = None, *,
                  store: PreferenceStore | None = None) -> None:
@@ -102,7 +120,19 @@ class Preferences:
                     "at no time", checked_hours, config.quiet_hours),
             Setting("quiet_days", DAYS.type, DAYS.about, _days, list(config.quiet_days), tuple(DAYS.options)),
             *(Setting(name, f.type, f.about, f.checked, f.default, tuple(f.options), f.told)
-              for name, f in config.fields.items())]
+              for name, f in config.fields.items()),
+            *self._of_the_browser()]
+
+    def _of_the_browser(self) -> list[Setting]:
+        computer = self.keystone.computers.config
+        if not computer.own_choices:
+            return []
+        return [
+            Setting("captchas", CAPTCHAS.type, CAPTCHAS.about, CAPTCHAS.checked, computer.captchas,
+                    tuple(CAPTCHAS.options)),
+            Setting("trusted_sites", "sites", "where their agents type and click in the browser without asking first",
+                    _sites, []),
+            Setting("closed_sites", "sites", "what their agents leave alone in the browser", _sites, [])]
 
     async def of(self, person: Principal) -> dict[str, Any]:
         """Every setting's value for them, whether they set it or not."""
@@ -155,6 +185,8 @@ class Preferences:
         if "timezone" in told:
             ctx.principal = ctx.principal.model_copy(update={"timezone": told["timezone"]})
             ctx.display = ctx.display.model_copy(update={"timezone": told["timezone"]})
+        if "captchas" in self.settings:
+            ctx.services[OWN_CHOICES] = OwnChoices(values["captchas"], values["trusted_sites"], values["closed_sites"])
         own = [f"{name}: {_said(v)}" for name, v in told.items() if name in self.config.fields]
         add_own_words(ctx, *own)
 

@@ -16,7 +16,7 @@ from keystone.server.capabilities import NOTES, requires
 from keystone.server.chats import Chats
 from keystone.server.errors import refuse_with
 from keystone.server.paging import Paged
-from keystone.storage import Note
+from keystone.storage import Colour, Note
 
 if TYPE_CHECKING:
     from keystone.agents import Keystone
@@ -27,12 +27,14 @@ Person = Annotated[Principal, Depends(requires(NOTES))]
 class New(BaseModel):
     title: str
     text: str = ""
+    colour: Colour | None = None
     thread_id: str | None = None
 
 
 class Changed(BaseModel):
     title: str | None = None
     text: str | None = None
+    colour: Colour | None = None
 
 
 def _shown(note: Note) -> dict[str, Any]:
@@ -61,7 +63,7 @@ def note_routes(app: FastAPI, keystone: Keystone, chats: Chats) -> None:
     async def add(body: New, person: Person) -> dict[str, Any]:
         """`thread_id`: the person's chat that it belongs to."""
         thread = (await chats.one(person, body.thread_id)).thread if body.thread_id else None
-        return _shown(await notes.add(person, body.title, body.text, thread=thread))
+        return _shown(await notes.add(person, body.title, body.text, colour=body.colour, thread=thread))
 
     @app.post("/threads/{thread_id}/messages/{message_id}/note")
     async def from_answer(thread_id: str, message_id: str, person: Person, body: Changed | None = None

@@ -20,7 +20,7 @@ from keystone.core.results import utcnow
 from keystone.core.run import RunContext, current
 from keystone.core.tooling import Runtime, own_tool
 from keystone.notes.config import NotesConfig
-from keystone.storage import LastingNotes, Note, NotesHere, NoteStore
+from keystone.storage import Colour, LastingNotes, Note, NotesHere, NoteStore
 from keystone.storage.shared import StoreInUse
 from keystone.tools import NOTE_TOOLS, READ_NOTES
 
@@ -51,10 +51,10 @@ class Notes:
         return self.keystone.features.notes and (
             self.given or named_by(NOTE_TOOLS, self.keystone.agents))
 
-    async def add(self, person: Principal, title: str, text: str = "", **origin: Any) -> Note:
-        """A new note. `origin`: what one made from an answer says of it."""
+    async def add(self, person: Principal, title: str, text: str = "", **more: Any) -> Note:
+        """A new note. `more`: its colour, and what one made from an answer says of that."""
         note = Note(id=new_id(), owner=person.hashed_id(), **self._checked(title=title, text=text),
-                    **origin)
+                    **more)
         if not await (await self.store()).keep(note, most=self.config.most):
             raise NoteError(f"there are {self.config.most} notes already", fix="delete some first")
         return note
@@ -72,9 +72,11 @@ class Notes:
     async def get(self, person: Principal, id: str) -> Note:
         return existing(await (await self.store()).get(person.hashed_id(), id), f"note '{id}'")
 
-    async def change(self, person: Principal, id: str, **changes: str | None) -> Note:
-        """Its `title` or `text`. What it says of the answer it was made from stays."""
-        kept = self._checked(**{k: v for k, v in changes.items() if v is not None}) | {"updated_at": utcnow()}
+    async def change(self, person: Principal, id: str, *, colour: Colour | None = None, **changes: str | None) -> Note:
+        """Its `title`, `text` or `colour`; a colour alone leaves it in its place. What it says of the answer it was
+        made from stays."""
+        kept: dict[str, Any] = dict(self._checked(**{k: v for k, v in changes.items() if v is not None}))
+        kept |= ({"updated_at": utcnow()} if kept else {}) | ({"colour": colour} if colour else {})
         return existing(await (await self.store()).change(
             person.hashed_id(), id, lambda n: n.model_copy(update=kept)), f"note '{id}'")
 

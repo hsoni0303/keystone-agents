@@ -120,7 +120,7 @@ class Artifacts:
             with DRAWING:
                 return kind.make(spec, material)
 
-        return await asyncio.to_thread(work)
+        return await kind.finished(await asyncio.to_thread(work), spec, material)
 
     async def deliver(self, ctx: RunContext, title: str, files: Mapping[str, bytes], *, kind: str = "file",
                       record: Mapping[str, Any] | None = None, sources: Sequence[str] = ()) -> Result:
@@ -134,7 +134,8 @@ class Artifacts:
         if not ctx.thread_id:
             raise ArtifactError("files are kept for a chat, and this run has none")
         about = self.store.add(ctx.thread_id, kind, made, spec.model_dump_json() if spec else "null",
-                               revises=str(revises.args.get("artifact")) if revises else None)
+                               revises=str(revises.args.get("artifact")) if revises else None,
+                               in_chat=(known := self.kinds.get(kind)) is not None and known.in_chat)
         result = hold(ctx, {"title": made.title, "kind": kind, "files": [f.name for f in made.files], **made.record},
                       kind="artifact", source="make_artifact", caveats=made.notes, derived_from=sources,
                       units=_counts(made.record),

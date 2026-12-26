@@ -1,6 +1,6 @@
 # The computer an agent works on: a desktop with a browser and a terminal, and `hand.py`, which does what it is asked
 # there with the browser (`browser.py`) and the screen (`screen.py`). It has no way to the network but the one keystone
-# gives it. Extend it with your own Dockerfile, for more programs: FROM keystone-computer:1
+# gives it. Extend it with your own Dockerfile, for more programs: FROM keystone-computer:2
 FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY install.sh requirements.txt /tmp/image/

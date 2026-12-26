@@ -121,6 +121,9 @@ class TableRef(Strict):
     ref: Ref = Field(description="A held list, e.g. {q1.rows}; rows are filled in by code")
     title: str | None = None
     columns: list[Name] | None = Field(default=None, description="the list's own columns to show, in order")
+    in_chat: bool = Field(default=False, description=(
+        "true: it is the answer itself, since the list or table was asked for: it stands in the chat, one at most. "
+        "Left out: it backs the words up, and stands beside the chat when there are several"))
 
 
 class Report(Strict):
@@ -183,11 +186,16 @@ def column_keys(columns: list[str], rows: list[dict[str, Any]]) -> tuple[dict[st
 class Answer(Strict):
     """An orchestrator's answer to the person."""
 
-    summary: str = Field(description="The answer in a few sentences, figures as references in braces")
+    summary: str = Field(description="The answer in a few sentences, in short paragraphs, figures as references "
+                                     "in braces")
     points: list[str] = Field(default_factory=list)
     sections: list[Section] = Field(default_factory=list)
     key_figures: list[Figure] = Field(default_factory=list, description="The figures that answer the question, six at "
                                                                         "most")
+    compared: list[list[str]] = Field(default_factory=list, description=(
+        "A small table you write yourself, whenever a table is asked for or things are compared in more than one "
+        "respect, and no held list is that table: the first row names the columns, then a row for each respect, in a "
+        "few words a cell, figures as references. The summary does not go through it again"))
     tables: list[TableRef] = Field(default_factory=list)
     claims: list[Claim] = Field(default_factory=list, description="Comparisons, stated as structure")
     caveats: list[str] = Field(default_factory=list, description=CAVEATS)

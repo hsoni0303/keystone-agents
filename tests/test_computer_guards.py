@@ -97,7 +97,7 @@ async def click(ref: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, meanw
     tool: Any = next(t for t in computer_tools.computer_tools(computers, ["browser"], can_ask=True)
                      if t.name == "browser_act")
     computer = await computers.ready(ctx.principal, "t")
-    computer.page, computer.hand = PAGE, hand  # type: ignore[assignment]
+    computer.desk("t").page, computer.hand = PAGE, hand  # type: ignore[assignment]
 
     class State(TypedDict):
         out: str

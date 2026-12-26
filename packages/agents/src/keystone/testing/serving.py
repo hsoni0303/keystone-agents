@@ -12,14 +12,6 @@ from typing import Any
 from keystone.core.errors import require_extra
 
 
-def free_port() -> int:
-    """For an app that has to know its own address before it runs."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-    return port
-
-
 @asynccontextmanager
 async def running(app: Any, port: int = 0) -> AsyncIterator[str]:
     """`port`: 0 takes a free one."""

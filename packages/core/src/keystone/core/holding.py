@@ -31,7 +31,7 @@ from keystone.core.views import SMALL_ROWS, DataToModel, as_text, model_view
 NOT_DONE = "not_done"
 WHERE_CHARS = 80
 TEXT_NOTE = ("(Held as ID. To give a number from it, write it exactly as it stands there, with its source in brackets "
-             "in the same sentence: 12 trips ({ID.from}).)")
+             "in the same sentence: 12 orders ({ID.from}).)")
 LIST_TOTAL_KEYS = ("total", "total_count", "count_total", "total_rows")
 
 

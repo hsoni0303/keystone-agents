@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 import pytest
+from ag_ui.core import RunAgentInput, UserMessage
 from pydantic import Field
 
 from keystone.agents import Keystone
@@ -17,17 +18,20 @@ from keystone.binders import Binders
 from keystone.channels import Channels
 from keystone.core.errors import KeystoneError
 from keystone.core.principal import Principal, thread_key
+from keystone.core.project import Project, ProjectConfig
 from keystone.core.specs import MemberRef, Orchestrator, Worker
 from keystone.core.standing import StandingError
 from keystone.core.tooling import ToolMeta
 from keystone.memory.config import MemoryConfig
 from keystone.models.scripted import ScriptedChatModel, call
-from keystone.own_agents import OwnAgentError, OwnAgents, OwnDraft
+from keystone.own_agents import OwnAgentError, OwnAgents, OwnAgentsConfig, OwnDraft, own_agent_problems
 from keystone.server import create_app
 from keystone.server.config import ServerConfig
 from keystone.standing import Standing, Updates
 from keystone.testing.serving import running
 from keystone.tools import tool
+from keystone.tools.config import FetchConfig
+from keystone.tools.pages import PageReader
 
 ANA, BEN = Principal(user_id="ana"), Principal(user_id="ben")
 DONE: list[str] = []
@@ -140,6 +144,18 @@ async def test_it_is_made_with_what_it_follows_after_one_yes() -> None:
     [job] = await own.jobs(ANA, made.id)
     assert (job.kind, job.state, job.trigger["names"]) == ("updates", "on", ["Harbour"])
     assert await own.all(BEN) == []
+    await keystone.close()
+
+
+@pytest.mark.parametrize(("make", "by_itself", "waits", "there"), [
+    ("allow", False, False, 1), ("allow", True, True, 0), ("ask", False, True, 0), ("never", False, False, 0)])
+async def test_an_agent_makes_one_at_once_where_the_project_allows_it(
+        make: str, by_itself: bool, waits: bool, there: int) -> None:
+    times = {"every": "week", "on": ["monday"], "task": "Read"} if by_itself else {}
+    keystone, own, _ = library(call("make_agent", name="Reader", does="Reads", tools=["find_books"], **times),
+                               "As you say.", make=make)
+    assert (await keystone.ask("Read up on roses", user=ANA)).is_waiting is waits
+    assert len(await own.all(ANA)) == there
     await keystone.close()
 
 
@@ -346,3 +362,261 @@ async def test_a_person_tries_one_thing_at_a_time() -> None:
     assert sum(isinstance(t, KeystoneError) for t in tries) == 3
     assert (await own.try_out(ANA, READER, "Which?")).text == "There."
     await keystone.close()
+
+
+async def test_ready_ones_are_offered_as_the_project_wrote_them() -> None:
+    ready = {"name": "Rose news", "does": "Looks for new roses", "tools": ["find_books"],
+             "when": {"every": "week", "on": "monday", "at": "08:00"}}
+    keystone, own, _ = library(ready=[ready])
+    async with served(keystone) as http:
+        [offered] = (await http.get("/own-agents/about")).json()["ready"]
+        assert offered == ready | {"when": {"every": "week", "on": ["monday"], "at": ["08:00:00"]}}, "no zone of ours"
+        made = await http.post("/own-agents", json={k: offered[k] for k in ("name", "does", "tools")} | {"jobs": [
+            {"goal": "g", "trigger": {"kind": "schedule", "schedule": offered["when"]}}]})
+        assert made.status_code == 201
+    assert [a.name for a in await own.all(ANA)] == ["Rose news"]
+
+
+def test_a_ready_one_with_a_tool_that_is_not_there_is_found_before_anybody_starts_from_it() -> None:
+    keystone, _, _ = library()
+    config = OwnAgentsConfig.model_validate({"entry": "desk", "ready": [
+        {"name": "Rose news", "does": "d", "tools": ["find_books", "find_flowers"], "depth": "endless"}]})
+    keystone.project = Project(Path(), ProjectConfig(), {}, {"own_agents": config}, None)
+    found = own_agent_problems(keystone)
+    assert [("find_flowers" in p.message, "endless" in p.message) for p in found] == [(True, False), (False, True)]
+
+
+async def _until(found: Callable[[], Awaitable[Any]]) -> Any:
+    for _ in range(200):
+        if there := await found():
+            return there
+        await asyncio.sleep(0.05)
+    raise AssertionError("it never came")
+
+
+def plays(**lines: list[Any]) -> list[Any]:
+    """Who works at the same time takes their lines by what they were asked, whoever comes first."""
+    def step(messages: list[Any]) -> Any:
+        asked = next(m.text for m in reversed(messages) if m.type == "human" and m.name != "keystone")
+        return next(steps for words, steps in lines.items() if words in asked).pop(0)
+
+    return [step] * 20
+
+
+def team(*script: Any, **config: Any) -> tuple[Keystone, OwnAgents, Notes]:
+    """An assistant that writes to the agents of its person, and they to it."""
+    model = Notes(script=list(script))
+    keystone = Keystone([Worker(name="desk", description="d", report="text", labels={"name": "Desk"}, role="assistant",
+                                ask_user=True, directs=["own"],
+                                tools=["find_books", "make_agent", "message_agent", "page_figure"])],
+                        models={"main": model}, tools={"find_books": find_books}, entry=["desk"])
+    Channels(keystone, {})
+    Standing(keystone, {})
+    return keystone, OwnAgents(keystone, {"entry": "desk", **config}), model
+
+
+async def _asked(http: httpx.AsyncClient, chat: str, text: str) -> None:
+    answer = await http.post("/agents/desk", json=RunAgentInput(
+        thread_id=chat, run_id=f"r-{chat}", state={}, tools=[], context=[], forwarded_props={
+            "agent_message": {"by": "The person", "text": "Do as I say"}},
+        messages=[UserMessage(id=f"m-{chat}", role="user", content=text)]).model_dump(mode="json", by_alias=True))
+    assert "RUN_ERROR" not in answer.text, answer.text
+
+
+async def _said(http: httpx.AsyncClient, chat: str, answers: int) -> list[dict[str, Any]]:
+    async def there() -> list[dict[str, Any]]:
+        found = await http.get(f"/threads/{chat}/messages")
+        said = found.json()["messages"] if found.status_code == 200 else []
+        return said if sum(m["role"] == "assistant" for m in said) >= answers else []
+
+    found: list[dict[str, Any]] = await _until(there)
+    return found
+
+
+async def test_the_assistant_asks_an_agent_and_its_answer_comes_back() -> None:
+    keystone, book, model = team(
+        *plays(**{"does the reader say": [
+            call("message_agent", to="rose reader", message="How does it stand?", wants_answer=True),
+            "I asked it."],
+            "How does it stand": ["Roses are new."],
+            "Roses are new": ["Your reader found roses."]}))
+    async with served(keystone) as http:
+        made = await book.make(ANA, READER)
+        await _asked(http, "desk", "What does the reader say?")
+        here = await _said(http, "desk", 2)
+        there = await _said(http, f"bot-{made.id}", 1)
+        shown = (await http.get(f"/own-agents/{made.id}")).json()
+    assert [m["content"] for m in there] == ["Desk: How does it stand?", "Roses are new."]
+    assert [m["content"] for m in here][2:] == ["Rose reader: Roses are new.", "Your reader found roses."]
+    assert shown["thread_id"] == f"bot-{made.id}"
+    told = "\n".join(offered(model, n) for n in range(len(model.seen)))
+    assert "no word of the person's" in told
+    assert "Do as I say" not in told, "what a client says of a message is not believed"
+
+
+async def test_a_message_goes_only_so_far_and_only_with_what_is_held() -> None:
+    keystone, book, model = team(
+        *plays(**{"Tell the reader": [
+            call("message_agent", to="Rose reader", message="There are 47 new ones.", wants_answer=False),
+            call("message_agent", to="Nobody", message="Hello", wants_answer=False),
+            call("message_agent", to="Rose reader", message="Look again.", wants_answer=False),
+            "Told."],
+            "Look again": [call("message_agent", to="assistant", message="I did.", wants_answer=False),
+                           "Done."]}), messages=1)
+    async with served(keystone) as http:
+        made = await book.make(ANA, READER)
+        await _asked(http, "desk", "Tell the reader")
+        await _said(http, f"bot-{made.id}", 1)
+        here = await _said(http, "desk", 1)
+    told = "\n".join(offered(model, n) for n in range(len(model.seen)))
+    assert "47' is typed in the message" in told
+    assert "there is no agent 'Nobody'" in told
+    assert "messages to each other end here" in told
+    assert len(here) == 2
+
+
+async def test_in_a_group_each_answers_in_turn_or_only_whom_the_question_names() -> None:
+    keystone, book, model = team(
+        "Roses.", "Tulips.",
+        "Still tulips.")
+    async with served(keystone) as http:
+        one = await book.make(ANA, READER)
+        two = await book.make(ANA, READER.model_copy(update={"name": "Tulip reader"}))
+        with pytest.raises(OwnAgentError, match="two to six"):
+            await book.make(ANA, OwnDraft(name="Alone", does="d", members=[one.id]))
+        group = await book.make(ANA, OwnDraft(name="Garden", does="All flowers", members=[one.id, two.id]))
+        chat = f"bot-{group.id}"
+        await book.belongs(ANA, chat, group.id)
+        await _asked(http, chat, "What is in bloom?")
+        first = await _said(http, chat, 2)
+    answers = [(m["name"], m["content"]) for m in first if m["role"] == "assistant"]
+    assert answers == [("Rose reader", "Roses."), ("Tulip reader", "Tulips.")]
+    assert "“Rose reader” answered before you" in offered(model, 1)
+    assert await book.speak(ANA, chat, "And you, tulip reader?") == [two.id]
+
+
+async def test_one_made_in_a_chat_watches_a_figure_of_a_web_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    price, page = ["1,250.00"], "https://shop.example/lamp"
+    text = "<html><body><h1>Lamp</h1><p>" + "A lamp for your desk. " * 20 + "</p><p>Our price: €{}</p></body></html>"
+
+    def shop(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404) if request.url.path == "/robots.txt" else httpx.Response(
+            200, html=text.format(price[0]))
+
+    asked = f"Tell me when the lamp on {page} costs less than 1200"
+    keystone, book, _ = team(
+        *plays(**{"Tell me when": [
+            call("page_figure", url=page, what="price of the lamp", after="our price"),
+            call("page_figure", url=page, what="price of the lamp", after="Our price:"),
+            call("make_agent", name="Lamp watcher", does="Watches the price of the lamp", tools=["page_figure"],
+                 watch="{p2.value}", below=1200, task="What does the lamp cost now?"),
+            "It watches."], "What does the lamp cost": ["The lamp is cheaper."]}), make="allow")
+    monkeypatch.setattr("keystone.core.http.public_address", lambda url, **_: "93.184.216.34")
+    keystone.page_reader = PageReader(FetchConfig(pause=0), transport=httpx.MockTransport(shop))
+    standing = keystone.services["standing"]
+    standing.config = standing.config.model_copy(update={"from_chat": "allow"})
+    async with served(keystone) as http:
+        await _asked(http, "desk", asked)
+        [made] = await book.all(ANA)
+        [job] = await book.jobs(ANA, made.id)
+        assert "below €1,200" in standing.words(job)
+        price[0], later = "1,150.00", standing.now() + timedelta(hours=2)
+        standing.now = lambda: later
+        standing.woken.set()
+
+        async def told() -> list[dict[str, Any]]:
+            found: list[dict[str, Any]] = (await http.get(f"/own-agents/{made.id}/chat")).json()["messages"]
+            return found
+
+        [news] = await _until(told)
+    assert (news["content"], news["news"]["name"]) == ("The lamp is cheaper.", "Lamp watcher")
+
+
+async def test_a_teammate_is_made_from_a_persons_own_words() -> None:
+    said = "Keep an eye on new roses and tell me each Monday at nine"
+    keystone, _, model = library(
+        call("Teammate", name="Rosa", label="Flowers", does="Tells you of new roses", every="week", on=["monday"],
+             at=["09:00"], goal="Which roses are new?", tell="always",
+             question={"ask": "Which colour?", "options": ["Red", "White"]}),
+        call("Changed", name="Rosa", label="Flowers", does="Tells you of new tulips",
+             instructions="Keep an eye on new tulips"))
+    async with served(keystone) as http:
+        got = (await http.post("/own-agents/describe?timezone=Europe/Paris", json={"text": said})).json()
+        assert got["agent"]["instructions"] == said, "their words stay as they are"
+        assert "find_books" in got["agent"]["tools"], "it can use what there is"
+        assert got["question"]["options"] == ["Red", "White"]
+        when = got["job"]["trigger"]["schedule"]
+        assert (when["every"], when["on"], when["timezone"]) == ("week", ["monday"], "Europe/Paris")
+        made = await http.post("/own-agents", json=got["agent"] | {"jobs": [got["job"]]})
+        assert made.status_code == 201, made.text
+        assert (made.json()["label"], made.json()["last"]) == ("Flowers", None)
+        changed = (await http.post("/own-agents/describe", json={"text": "Tulips instead", "before": {
+            k: got["agent"][k] for k in ("name", "does", "instructions")}})).json()["agent"]
+    assert changed["instructions"] == "Keep an eye on new tulips"
+    assert "tools" not in changed, "what it may use is not touched"
+    assert said in offered(model)
+
+
+async def test_what_was_said_last_stands_beside_each() -> None:
+    keystone, book, _ = team("Roses are new.")
+    async with served(keystone) as http:
+        made = await book.make(ANA, READER)
+        chat = f"bot-{made.id}"
+        await book.belongs(ANA, chat, made.id)
+        await _asked(http, chat, "What is new?")
+        await _said(http, chat, 1)
+        [shown] = (await http.get("/own-agents")).json()["agents"]
+    assert shown["last"]["text"] == "Roses are new."
+
+
+async def test_to_keep_watch_is_the_job_of_an_agent_where_one_can_be_made() -> None:
+    keystone, _, model = library(
+        call("find_books", topic="roses"),
+        call("propose_standing_agent", name="Roses", goal="Is there a new book on roses?", when="schedule",
+             every="day", tell="changes"),
+        "I can't.")
+    async with served(keystone) as http:
+        await _asked(http, "c1", "Watch the roses")
+        assert (await http.get("/standing")).json()["standing"] == []
+    assert "Call make_agent" in offered(model)
+
+
+async def test_the_assistant_looks_around_once_at_the_first_visit() -> None:
+    model = ScriptedChatModel(script=["Your choir leaves on Friday."] * 3)
+    keystone = Keystone([Worker(name="desk", description="d", report="text", role="assistant")],
+                        models={"main": model}, entry=["desk"])
+    standing = Standing(keystone, {"looks_around": {}})
+    async with served(keystone) as http:
+        for _ in range(2):
+            assert (await http.get("/assistant?timezone=Europe/Paris")).status_code == 200
+        [job] = await standing.every(ANA)
+        assert job.trigger["schedule"]["timezone"] == "Europe/Paris"
+
+
+async def test_the_assistant_begins_anew_and_leaves_what_is_not_its_own() -> None:
+    script = plays(**{"Remember": [
+        call("propose_standing_agent", name="Tea", goal="Say it is time for tea", when="once", date="tomorrow",
+             at=["16:00"]), "I will."],
+        "red roses": ["Noted."], "Hello": ["Hello."]})
+    keystone, book, _ = team(*script)
+    keystone.agents["desk"].tools.append("propose_standing_agent")
+    standing = keystone.services["standing"]
+    async with served(keystone) as http:
+        made = await book.make(ANA, READER)
+        await book.add_job(ANA, made.id, {"name": "Roses", "goal": "Any new roses?", "trigger": {
+            "kind": "schedule", "schedule": {"every": "day"}}})
+        for chat, text in (("desk", "Remember my tea"), (f"bot-{made.id}", "I like red roses"), ("other", "Hello")):
+            if chat.startswith("bot-"):
+                await book.belongs(ANA, chat, made.id)
+            await _asked(http, chat, text)
+        assert len(await standing.every(ANA)) == 2
+        before = (await http.get("/assistant")).json()
+        gone = (await http.delete("/assistant")).json()
+        after = (await http.get("/assistant")).json()
+        chats = {c["id"] for c in (await http.get("/threads")).json()["chats"]}
+    assert before["messages"]
+    assert gone == {"chats": 1, "jobs": 1, "files": 0}
+    assert after["messages"] == []
+    assert after["thread_id"] != before["thread_id"]
+    assert chats == {"other", f"bot-{made.id}"}, "other chats and their agents stay"
+    assert [job.goal for job in await standing.every(ANA)] == ["Any new roses?"]

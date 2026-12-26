@@ -104,7 +104,7 @@ ks = Keystone([lead], models=my_model, pack="packs/shop")
   ```
 
   `ctx.asked` is the question, `ctx.alone` says that nobody is there (a job of a standing agent), `ctx.done` names the tools that did their work for this question.
-- `answer.parts` says what an answer may hold besides its summary, for short answers: `answer: {parts: [tables]}`, or `[]` for the summary alone. Caveats and what was not covered always stay.
+- `answer.parts` says what an answer may hold besides its summary, for short answers: `answer: {parts: [tables]}`, or `[]` for the summary alone. A table stands beside the chat unless the agent marks it as the answer itself ([how a client sees it](server-and-ui.md)). Caveats and what was not covered always stay.
 
 ## While it works
 

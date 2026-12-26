@@ -1,6 +1,6 @@
 # Voice
 
-People can ask aloud and have the answer read to them. Speech is turned into text, that text is an ordinary question, and what is read aloud is the start of the **checked** answer. The models are open ones that you host, or any server with OpenAI's routes for speech.
+People can ask aloud and have the answer read to them. Speech is turned into text, that text is an ordinary question, and what is read aloud is the start of the **checked** answer. The models are open ones that you host, or any server with OpenAI's routes for speech; we use Qwen for both ([which model for what](models.md)).
 
 ```bash
 pip install "keystone-agents[voice,server]"
@@ -56,7 +56,7 @@ Never a second text by a model: it is the answer that was checked, or its first 
 - Tables, code, sources and links stay on the screen. The response says so in the header `X-Speech-More: true`.
 - **Figures are said as a person would say them, in the answer's language**: `$4.2M` is "four point two million US dollars", `-3.5%` "minus three point five percent", `03 Feb 2026` "February 3, 2026", `10–12 days` "10 to 12 days". Nothing is rounded anew. Long numbers and decimals are written out in words, because voices often misread `1,234,567`.
 - If the answer says that it is not fully checked, that is read too, also with `short`.
-- The language is worked out from the answer, among `voice.languages` if you name them.
+- The language is worked out from the answer, among `voice.languages`. That is English alone until you name others: a model that may hear any language takes a short word for one of another.
 
 ## Voices
 

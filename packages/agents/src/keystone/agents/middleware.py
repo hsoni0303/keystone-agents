@@ -70,6 +70,7 @@ from keystone.tools import (
     attached_files,
     drafted_requests,
 )
+from keystone.tools.screen import on_screen
 from keystone.verify import PlainText, SubmitMiddleware
 from keystone.verify.protocols import Target
 from keystone.verify.schemas import schema_of
@@ -122,7 +123,8 @@ def _proves(tools: list[BaseTool]) -> list[Any]:
 
 
 def _providers(team: Builder, spec: AgentSpec, config: ContextConfig) -> list[Provider]:
-    providers: list[Provider] = [the_day, _who_reads(spec), nobody_there, earlier_questions, calls_to_go_on_with]
+    providers: list[Provider] = [the_day, on_screen, _who_reads(spec), nobody_there, earlier_questions,
+                                 calls_to_go_on_with]
     providers += [lambda ctx, question, state: depth_words(team.depths, ctx)] if team.depths else []
     if team.pack is not None and team.pack.glossary.terms:
         providers.append(glossary_provider(GlossaryIndex(list(team.pack.glossary.terms)), config.glossary.top_k

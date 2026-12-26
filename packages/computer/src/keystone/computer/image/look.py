@@ -1,6 +1,6 @@
 """Opens pages nobody vouches for and uses what is on them, in a container that has nothing else and no network. Reads
 `{"pages": [html, …]}` and prints in its last line what came of each:
-`{"errors": [{message, line}], "lines": [text]}`."""
+`{"errors": [{message, line}], "lines": [text], "ticks": n}`."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ REST_MS = 60
 FOUND = "select, input, button, [role=button], textarea, summary, th"
 LINES = """() => [...document.body.innerText.split(/[\\n\\t]/), ...[...document.querySelectorAll('svg text')].map(
   (t) => t.textContent)].map((t) => t.trim()).filter(Boolean)"""
+TICKS = "() => document.querySelectorAll('input[type=checkbox], [role=checkbox]').length"
 SET = """(field, value) => { field.value = value; for (const kind of ['input', 'change']) {
   field.dispatchEvent(new Event(kind, {bubbles: true})); } }"""
 
@@ -59,6 +60,7 @@ async def look(browser: Any, address: str) -> dict[str, Any]:
     page = await browser.new_page(viewport={"width": 1000, "height": 800})
     errors: list[dict[str, Any]] = []
     lines: dict[str, None] = {}
+    ticks = 0
 
     def fails(message: str, stack: str = "") -> None:
         line = re.search(r"about:srcdoc:(\d+)", stack)
@@ -70,8 +72,10 @@ async def look(browser: Any, address: str) -> dict[str, Any]:
     page.on("console", lambda m: fails(m.text) if m.type == "error" else None)
 
     async def opened() -> None:
+        nonlocal ticks
         await page.goto(address)
         await use(page.frames[1], lines)
+        ticks = await page.frames[1].evaluate(TICKS)
 
     try:
         await asyncio.wait_for(opened(), LONGEST_S)
@@ -79,7 +83,7 @@ async def look(browser: Any, address: str) -> dict[str, Any]:
         fails(f"it did not come to rest in {LONGEST_S} seconds")
     except Exception as exc:
         fails(str(exc).splitlines()[0])
-    return {"errors": errors, "lines": list(lines)}
+    return {"errors": errors, "lines": list(lines), "ticks": ticks}
 
 
 async def main(pages: list[str]) -> None:

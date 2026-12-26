@@ -13,8 +13,10 @@ from keystone.core.settings import Given, Off, Secret
 
 CheckMode = Annotated[Literal["send_back", "log", "off"], Off]
 FileTool = Literal["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"]
-AnswerPart = Literal["points", "sections", "key_figures", "tables", "next_steps", "scope"]
+AnswerPart = Literal["points", "sections", "key_figures", "compared", "tables", "next_steps", "scope"]
 OWN_ANSWER = "keystone.Answer"
+USUAL_PARTS: list[AnswerPart] = ["compared", "tables"]
+"""What an answer may hold besides its summary, unless a project says otherwise."""
 Planning = Annotated[Literal["off", "auto", "always"], Off]
 
 ORCHESTRATOR_CHECKS: dict[str, CheckMode] = {
@@ -99,9 +101,9 @@ def _criteria(value: Any) -> Any:
 class AnswerSettings(SpecPart):
     schema_: Any = Field(default=OWN_ANSWER, alias="schema", description=(
         "the answer's model: `keystone.Answer`, your own as pkg.mod:Class, or `text` for plain text"))
-    parts: list[AnswerPart] | None = Field(default=None, description=(
-        "what an answer may hold besides its summary; `[]` for the summary alone. What the reader has to know, the "
-        "caveats and what was not covered, always stays (default: every part)"))
+    parts: list[AnswerPart] | None = Field(default_factory=USUAL_PARTS.copy, description=(
+        "what an answer may hold besides its summary; `[]` for the summary alone, `null` for every part. What the "
+        "reader has to know, the caveats and what was not covered, always stays"))
     checks: dict[str, CheckMode] = Field(default_factory=lambda: dict(ORCHESTRATOR_CHECKS), description=(
         "each check's mode: `send_back`, `log` or `off`; a list means those checks send back"))
     attempts: int = Field(default=2, ge=0, description=(
@@ -122,7 +124,7 @@ class AnswerSettings(SpecPart):
 
     @model_validator(mode="after")
     def _parts_of_ours(self) -> AnswerSettings:
-        if self.parts is not None and self.schema_ != OWN_ANSWER:
+        if self.parts not in (None, USUAL_PARTS) and self.schema_ != OWN_ANSWER:
             raise ValueError("`parts` chooses among those of keystone.Answer; an answer model of your own has the "
                              "fields you give it")
         return self

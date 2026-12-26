@@ -307,11 +307,11 @@ class Memory:
     async def undo(self, person: Principal, kind: str, id: str) -> Change:
         return await self.kind(kind).undo(self.shelf(person, kind), id)
 
-    async def clear(self, person: Principal, kind: str | None = None) -> None:
-        """Forget it all, or all of one kind; of one place's memory only what is kept there. Questions asked until now
-        are not read again; the switches stay."""
+    async def clear(self, person: Principal, kind: str | None = None, *, everywhere: bool = True) -> None:
+        """Forget it all, or all of one kind; of one place's memory only what is kept there, and without `everywhere`
+        only what belongs to none. Questions asked until now are not read again; the switches stay."""
         store = self.shelf(person, SETTINGS).store
-        for place in [self.place] if self.place else await places(store, person.hashed_id()):
+        for place in [self.place] if self.place or not everywhere else await places(store, person.hashed_id()):
             for one in [self.kind(kind)] if kind else self.kinds.values():
                 await one.clear(self.within(place).shelf(person, one.name))
 

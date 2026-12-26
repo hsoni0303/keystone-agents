@@ -56,6 +56,9 @@ class Queued:
     instead: str | None = None
     """The id of a question that is answered anew, by this agent: the run that handed it on is ending."""
 
+    props: dict[str, Any] = field(default_factory=dict)
+    """What else the request says that asks it (`forwardedProps`)."""
+
     @property
     def run_id(self) -> str:
         return f"q-{self.id}"
@@ -91,6 +94,10 @@ async def _nobody_again(_: dict[str, Any]) -> Principal | None:
     return None
 
 
+async def _always(_: str) -> bool:
+    return True
+
+
 class Queues:
     def __init__(self, runs: RunRegistry, start: Starter, *, most: int = 20, store: QueueStore | None = None,
                  again: Callable[[dict[str, Any]], Awaitable[Principal | None]] = _nobody_again) -> None:
@@ -102,6 +109,8 @@ class Queues:
         self.again = again
         self._people: dict[str, dict[str, Principal]] = {}
         """Who asked each question queued here, by thread and question, as they were signed in."""
+        self.free: Callable[[str], Awaitable[bool]] = _always
+        """Whether what a chat's first question waits for has ended (`Placed.after`)."""
         runs.on_done.append(self._after_run)
 
     @contextlib.asynccontextmanager
@@ -118,13 +127,14 @@ class Queues:
 
     async def add(self, thread: str, text: str, *, agent: str, thread_id: str, principal: Principal,
                   by_agent: bool = False, incognito: bool = False, depth: str | None = None, id: str | None = None,
-                  release: bool = False, instead: str | None = None) -> tuple[Queued, int]:
+                  release: bool = False, instead: str | None = None, props: dict[str, Any] | None = None
+                  ) -> tuple[Queued, int]:
         """Queue a question; it starts at once when nothing runs on the thread and nothing holds the queue. Returns it
         with its place in the queue, 0 when it has started. With an `id` of its own it is asked once, however often it
         is added. `release`: it is the word that a queue waited for whose last run failed or was stopped.
         `instead`: the question it takes the place of, before all that wait, whatever holds the queue."""
         item = Queued(id or new_id(), text, agent, thread_id, kept_person(principal), by_agent, incognito, depth,
-                      instead)
+                      instead, props or {})
         latest = await self.runs.latest(thread)
         async with self._held(thread) as queue:
             if item.id in {waiting.id for waiting in queue.items}:
@@ -242,6 +252,8 @@ class Queues:
             if not queue.items or (queue.paused and queue.items[0].instead is None):
                 return None
             item = queue.items[0]
+            if item.by_agent and not await self.free(thread):
+                return None
             try:
                 person = self._people.get(thread, {}).get(item.id) or await self.again(item.person)
                 if person is None:
@@ -284,10 +296,9 @@ class Queues:
             if queue.items and outcome != "finished":
                 queue.paused = queue.paused or outcome
         await self.advance(thread)
-        if self.runs.most_at_once is not None:  # their other chats may have waited for this one to end
-            for other in await self.store.ready():
-                if owner_of(other) == owner_of(thread):
-                    await self.advance(other)
+        for other in await self.store.ready():  # the person's other chats may have waited for this one to end
+            if owner_of(other) == owner_of(thread):
+                await self.advance(other)
 
 
 def _unread(letter: Letter, agent: str, why: str) -> dict[str, str]:

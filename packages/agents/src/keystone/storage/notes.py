@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import Field
 
@@ -14,10 +14,14 @@ from keystone.core.sources import NamedSource
 from keystone.storage.owned import LastingOwned, OwnedHere
 from keystone.storage.shared import PAGE, Place, paged
 
+Colour = Literal["white", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"]
+
 
 class Note(Owned):
     title: str
     text: str = ""
+    colour: Colour | None = None
+    """What its person gave it, for a client that shows notes as cards."""
     sources: list[NamedSource] = Field(default_factory=list)
     """What the answer it was made from rests on."""
     said_at: datetime | None = None

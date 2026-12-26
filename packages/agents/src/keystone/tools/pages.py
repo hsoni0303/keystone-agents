@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from itertools import zip_longest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,12 +37,25 @@ MAX_TABLES, MAX_ROWS = 20, 500
 """Read from one page: its tables, and the rows of each."""
 MAX_REDIRECTS = 5
 MAX_ROBOTS = 500_000
+MOST_SITES = 1_000
 PDFS_AT_ONCE = 2
 """Each is read by a process of its own."""
 
 
+REFUSES = (403, 503)
+"""What sites answer that let only a browser in."""
+THIN = 200
+"""Characters: a page with less text than this may have more to show in a browser."""
+
+
 class PageError(KeystoneError):
     code = "web.page_failed"
+    in_browser = False
+    """Whether a browser may well show the page."""
+
+
+class NeedsBrowser(PageError):
+    in_browser = True
 
 
 class Page(BaseModel):
@@ -53,6 +67,10 @@ class Page(BaseModel):
     pages: int | None = Field(default=None, description="how many a PDF has")
     notes: list[str] = Field(default_factory=list, description="what could not be read")
     pictures: list[int] = Field(default_factory=list, description="a PDF's pages with a picture nobody read")
+
+    @property
+    def thin(self) -> bool:
+        return self.pages is None and sum(len(p if isinstance(p, str) else p.text) for p in self.passages) < THIN
 
     def held(self) -> list[Any]:
         """The passages as they are held."""
@@ -68,6 +86,9 @@ class PageReader:
     """Fetches public pages: every hop's address is checked, and a body over the size allowed is refused. What goes
     wrong is said of the address that was asked for: the one a site sends on to may say anything."""
 
+    opens_browser = False
+    """Whether a page that refuses a plain reader is opened in the person's browser."""
+
     def __init__(self, config: FetchConfig | None = None, transport: httpx.AsyncBaseTransport | None = None, *,
                  limits: ReadLimits | None = None) -> None:
         self.config = config or FetchConfig()
@@ -76,8 +97,21 @@ class PageReader:
         """What reading one PDF may cost."""
         self._robots = Robots(self.config.user_agent, self._robots_of) if self.config.robots else None
         self._reading: asyncio.Semaphore | None = None
+        self._next: dict[str, float] = {}
+        """When the next page of a site may be read, by the clock of the machine."""
+
+    async def turn(self, url: str) -> None:
+        """Waits until it is this page's turn: those of one site are read one after the other, with a pause."""
+        now, site = time.monotonic(), host_of(url)
+        if len(self._next) > MOST_SITES:
+            for old in [one for one, at in self._next.items() if at <= now]:
+                del self._next[old]
+        due = max(now, self._next.get(site, now))
+        self._next[site] = due + self.config.pause
+        await asyncio.sleep(due - now)
 
     async def read(self, url: str, *, tables: bool = False) -> Page:
+        await self.turn(url)
         final, kind, body, encoding = await self._get(url)
         if body.startswith(b"%PDF-") or kind in PDF:
             return await self._pdf(url, final, body, tables)
@@ -87,8 +121,8 @@ class PageReader:
             return Page(url=final, passages=[*passages(body.decode(encoding or "utf-8", "replace"))])
         page = await asyncio.to_thread(page_tables if tables else page_text, body, final, encoding)
         if not (page.tables if tables else page.passages):
-            raise PageError(f"{url} has no {'tables' if tables else 'readable text'}",
-                            fix="the page may need a browser to show its content: try another source")
+            raise NeedsBrowser(f"{url} has no {'tables' if tables else 'readable text'}",
+                               fix="the page may need a browser to show its content: try another source")
         return page
 
     async def answers(self, url: str) -> None:
@@ -145,7 +179,8 @@ class PageReader:
             async with asyncio.timeout(self.config.timeout), self._client([self._not_blocked]) as http, \
                     http.stream("GET", url) as response:
                 if response.status_code >= 400:
-                    raise PageError(f"{url} answered {response.status_code}")
+                    refused = NeedsBrowser if response.status_code in REFUSES else PageError
+                    raise refused(f"{url} answered {response.status_code}")
                 kind = response.headers.get("content-type", "text/html").split(";")[0].strip().lower()
                 if kind not in (*HTML, *PDF, *UNNAMED, "text/plain"):
                     raise PageError(f"{url} is {re.sub(r'[^a-z0-9/+.-]', '', kind)[:60]}, not a web page "
@@ -156,7 +191,9 @@ class PageReader:
                     raise PageError(f"{url} is larger than {limit:,} bytes")
                 return str(response.url), kind, body, response.charset_encoding
         except TimeoutError as exc:
-            raise PageError(f"{url} took longer than {self.config.timeout:g} seconds") from exc
+            raise NeedsBrowser(f"{url} took longer than {self.config.timeout:g} seconds") from exc
+        except (httpx.ReadError, httpx.RemoteProtocolError) as exc:  # it hangs up on a plain reader
+            raise NeedsBrowser(f"{url} could not be read ({type(exc).__name__})") from exc
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise PageError(f"{url} could not be read ({type(exc).__name__})") from exc
 

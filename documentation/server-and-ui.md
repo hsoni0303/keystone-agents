@@ -94,6 +94,7 @@ A run goes on when the connection closes.
 | `GET /spending`, `GET /threads/{id}/spending` | what the person's days and one chat used, and what is left of a limit: [limits](bounds-and-aim.md) |
 | `/threads?search=` | [find a chat](search.md) by what was said |
 | `/threads/{id}/attachments` | Files the person attached: add, list, read, remove |
+| `…?preview=true` on a file of a chat or of the folder | [what is in it](#previews), to show it without its program |
 | `/threads/{id}/artifacts` | [Files agents made](artifacts.md): list, remove; `…/{artifact}/files/{name}` gives one |
 | `POST /threads/{id}/artifacts/{artifact}/page`, `GET /pages/{address}`, `POST /threads/{id}/artifacts/{artifact}/data` | [Small web apps](apps.md): an address for a short time, the page, its data as of now |
 
@@ -191,7 +192,8 @@ What an event holds is in `value.data`. `value` also names the `type`, the `agen
 | `memory.saved` | something was [remembered](memory.md) | `kind`, `key`, `text`, `before`, `source` |
 | `computer.not_opened` | an address was refused, or did not open: nothing new is on the screen | `site`, `why` |
 | `folder.saved` | an agent wrote a file into the person's [folder](folder.md) | `path`, `by`, `how` (`data`, `text`, `program`) |
-| `research.wants_person` | a watched [research](research.md) met a page that lets only a person in: take the computer and give it back, or say no by giving it back without taking it | `url`, `site`, `wants`, `seconds` |
+| `research.wants_person` | a page opened in the browser, in a [research](research.md) or for `fetch_page`, lets only a person in: take the computer and give it back, or say no by giving it back without taking it. It stands in `GET /waiting` meanwhile | `url`, `site`, `wants`, `seconds` |
+| `research.person_over` | that is over | `site`, `through` |
 | `computer.used` | an agent used its [computer](computer.md) | `part`, `did` |
 | `sandbox.moved` | a [sandbox](sandboxes.md) failed and the work went on in another | `why`, `repeated`, `lost`, `changed`, `seconds` |
 | `sandbox.left_out`, `sandbox.taken_back` | a place for sandboxes is not used for a while; it works again | `place`; the first also `why`, `seconds` |
@@ -202,6 +204,10 @@ What an event holds is in `value.data`. `value` also names the `type`, the `agen
 | `model.waited` | a model call stood in the queue | `seconds` |
 
 An approval has no `keystone` event: it comes as `on_interrupt`, with `action_requests`.
+
+**What belongs into the chat, and what beside it.** The agent decides, and a client with room for a board follows: each entry of `data.tables` and `data.artifacts` says `in_chat`. True: it is the answer itself. False: it backs the words up. In `text` the title over a table is **bold** in the first case and *in italics* in the second, so that an earlier chat can be shown the same way.
+
+An answer that compares things may have `data.compared`, a small table the agent wrote itself: lists of cells, the first with the headings. A chart and a drawing are made for the chat, a report, a workbook or slides for the place beside it.
 
 In a program, `keystone.core.events.subscribe(hook)` calls your function with every event of a run. The server's own five don't reach it: `answer`, `chat.titled`, `run.carried_on`, `steer.unread` and `standing.told`.
 
@@ -281,6 +287,10 @@ curl --data-binary @budget.xlsx "http://127.0.0.1:8000/threads/t1/attachments?na
 or as a `document` part of an AG-UI message, with the bytes in it (`source.type: data`) and its name in `metadata.filename`. A part that only gives an address is refused. Only the person who attached a file can reach it. What a file says is data, never an instruction; answers cite it by name and page.
 
 A column's unit is read from its name or its cells: `rain (mm)`, `rain_mm`, `price_eur`, `£24`. A table keeps 50,000 rows, and a file a million cells. What is over is left out, and the attachment's note says how much: "table 1: only the first 50,000 of 81,204 rows were read". Raise `files.read.max_rows` and `files.read.max_cells` for more. 50,000 rows of eight columns took one second to read here and about 60 MB in the server.
+
+## Previews
+
+A browser shows a picture or a PDF by itself. For Excel, CSV, Word, PowerPoint and texts add `?preview=true` to the address of a file: an attachment, a [file an agent made](artifacts.md) or one of the [folder](folder.md). The answer has `kind`, `pages`, `notes` (what was left out), `parts` (`text`, `page`, `heading`) and `tables` (`title`, `page`, `columns`, `rows` as readers see them, the first 1,000, and `total`).
 
 ## Stopping the server
 

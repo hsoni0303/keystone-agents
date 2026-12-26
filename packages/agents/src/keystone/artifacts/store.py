@@ -34,6 +34,8 @@ class Artifact(BaseModel):
     data: dict[str, Any] | None = None
     notes: list[str] = Field(default_factory=list)
     revises: str | None = None
+    in_chat: bool = False
+    """It belongs among the words of the answer; the rest opens beside the chat."""
     made_at: datetime = Field(default_factory=utcnow)
 
 
@@ -63,7 +65,8 @@ class ArtifactStore:
     def spec(self, thread: str, artifact: str) -> str:
         return (self._folder(thread, artifact) / "spec.json").read_text("utf-8")
 
-    def add(self, thread: str, kind: str, made: Made, spec: str = "null", revises: str | None = None) -> Artifact:
+    def add(self, thread: str, kind: str, made: Made, spec: str = "null", revises: str | None = None,
+            in_chat: bool = False) -> Artifact:
         if self.config.keep_days is not None:
             self.folders.sweep(self.config.keep_days)
         with self.folders.filling(thread) as folder:
@@ -72,7 +75,7 @@ class ArtifactStore:
                 (folder / "files" / file.name).write_bytes(file.data)
             (folder / "spec.json").write_text(spec, "utf-8")
             about = Artifact(id=folder.name, kind=kind, title=made.title, record=made.record, data=made.data,
-                             notes=made.notes, revises=revises,
+                             notes=made.notes, revises=revises, in_chat=in_chat,
                              files=[FileInfo(name=f.name, media_type=f.media_type, size=len(f.data))
                                     for f in made.files])
             self.folders.describe(folder, about)

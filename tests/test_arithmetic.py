@@ -89,6 +89,14 @@ async def test_the_calculator_gives_ordinary_numbers_only(ctx: RunContext, expre
     assert str((await invoke_tool(calculator_tool(), ctx, expression=expression)).content).startswith("Can't compute")
 
 
+async def test_a_time_of_day_is_reckoned_with_itself_not_with_its_digits() -> None:
+    ctx = RunContext()
+    hold(ctx, {"rows": [{"leaves": "13:15", "lands": "15:45"}]})
+    digits = await shown(ctx, "15*100+45 - (13*100+15)", quoted_from=["{p1.rows[0].leaves}", "{p1.rows[0].lands}"])
+    assert "calculate with the times themselves" in digits
+    assert await shown(ctx, "{p1.rows[0].lands} - {p1.rows[0].leaves}") == "150 min"
+
+
 async def test_figures_from_several_letters_add_up() -> None:
     ctx = RunContext()
     for power in (9, 7):

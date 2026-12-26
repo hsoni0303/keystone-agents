@@ -31,6 +31,7 @@ class Told(Machine):
         self.asked: list[str] = []
         self.hands: list[str] = []
         self.meanwhile: Any = None
+        self.told: dict[Any, str] = {}
 
     def start(self) -> None:
         pass
@@ -46,7 +47,8 @@ class Told(Machine):
         if self.meanwhile is not None:
             meanwhile, self.meanwhile = self.meanwhile, None
             await meanwhile()
-        return {"url": "https://a.example/", "text": "secret things"} if what in ("look", "open") else {}
+        text = self.told.get(fields.get("who"), "secret things")
+        return {"url": "https://a.example/", "text": text} if what in ("look", "open") else {}
 
 
 @pytest.fixture
@@ -77,8 +79,8 @@ async def test_what_was_asked_before_the_person_took_it_is_not_told(computers: C
 
     machine.meanwhile = taken
     with pytest.raises(ComputerRefusedError):
-        await computer.ask("look")
-    assert computer.page == ""
+        await computer.desk("t").ask("look")
+    assert computer.desk("t").page == ""
 
 
 async def test_a_computer_used_a_moment_ago_is_taken_from_nobody(computers: Computers) -> None:
@@ -126,7 +128,7 @@ async def test_where_nobody_signs_in_the_person_is_not_asked_to(computers: Compu
     said, _ = await made["hand_over"].coroutine(why="Sign in", runtime=None, wants="sign_in")
     assert "Nobody signs in here" in said
     leave = subscribe(told.append)
-    await made["browser_open"].coroutine(url="https://a.example/", runtime=SimpleNamespace(state={"messages": []}))
+    await made["browser_open"].coroutine(url="https://a.example/page", runtime=SimpleNamespace(state={"messages": []}))
     leave()
     assert [(e.name, e.data["site"]) for e in told] == [("keystone.computer.not_opened", "a.example")]
 
@@ -178,3 +180,15 @@ async def test_many_connections_share_one_pipe() -> None:
     for task in (stuck, *running):
         task.cancel()
     await asyncio.gather(stuck, *running, return_exceptions=True)
+
+
+async def test_each_chat_has_a_page_of_its_own(computers: Computers) -> None:
+    computer = await computers.ready(ANA, "t")
+    one, two = computer.desk("t"), computer.desk("u")
+    machine: Any = computer.machine
+    machine.told = {"t": "- button \"Buy\" [ref=e1]", "u": "- link \"News\" [ref=e1]"}
+    await asyncio.gather(one.ask("look"), two.ask("look"))
+    assert (one.element("e1"), two.element("e1")) == (("button", "Buy"), ("link", "News"))
+    await computers.forget("u")
+    assert list(computer.desks) == ["t"]
+    assert machine.asked[-1] == "leave"

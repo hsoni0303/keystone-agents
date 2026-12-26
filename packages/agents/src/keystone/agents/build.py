@@ -36,7 +36,7 @@ from keystone.context import (
 from keystone.context.after_question import Provider
 from keystone.context.config import Kind
 from keystone.core.check import team
-from keystone.core.depth import DepthSection
+from keystone.core.depth import BY_RESEARCH, RESEARCH, DepthSection
 from keystone.core.errors import NotFoundError
 from keystone.core.features import Features
 from keystone.core.pack import Pack
@@ -98,6 +98,10 @@ class Builder:
     _at: dict[str, Builder] = field(default_factory=dict)
     """This builder for each depth that was asked for."""
     _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def __post_init__(self) -> None:
+        if any(spec.research and self.features_for(spec).research for spec in self.agents.values()):
+            self.depths = {**self.depths, RESEARCH: self.depths.get(RESEARCH, BY_RESEARCH)}
 
     def spec(self, name: str) -> AgentSpec:
         if name not in self.agents:
@@ -232,6 +236,7 @@ class Builder:
             term_index=term_index(list(pack.glossary.terms)) if pack and pack.glossary.terms
             and self.config_for(spec).glossary.define_tool else None,
             advised=spec.advisor is not None and self.features_for(spec).advisor,
+            assists=spec.tool_names() if spec.role == "assistant" else None,
             away=spec.mcp.server if spec.mcp and self.mcp and self.mcp.lacks(spec.mcp) else None,
             criteria=looked_for(spec, self.features_for(spec), self.root),
         )

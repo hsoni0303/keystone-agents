@@ -7,9 +7,13 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterator, Sequence
 from datetime import date
+from typing import Any
 
+from keystone.core.addresses import GivenAddresses, safe_text
 from keystone.core.clock import today
+from keystone.core.errors import KeystoneError
 from keystone.core.references import BRACED, cited_results, find_all
+from keystone.core.render import render
 from keystone.core.run import RunContext
 from keystone.verify.brackets import without_footnotes
 from keystone.verify.days import held_days, is_known, wrong_weekdays
@@ -34,6 +38,22 @@ def settled(text: str, ctx: RunContext, said: Collection[float], cites: Sequence
     wrong += [f"'{words}' is typed, and nothing you hold says it: cite it, or leave it out"
               for words in _unknown(text, held, now)]
     return text, wrong + [f"'{words}' is typed: {why}" for words, why in wrong_weekdays(text, held, now)]
+
+
+def written_out(text: str, ctx: RunContext, messages: Sequence[Any], said: Collection[float], cites: Sequence[str] = (),
+                *, what: str = "text", error: type[KeystoneError] = KeystoneError) -> tuple[str, list[str]]:
+    """The text as its reader gets it, with its references filled in, and the places it cites. Refused when a figure,
+    a day or an address in it has no source."""
+    text, wrong = settled(text, ctx, said, cites)
+    if wrong:
+        raise error("; ".join(wrong).replace(" is typed", f" is typed in the {what}"),
+                    fix="a number that stands in what you quote: name that in `quoted_from`")
+    shown = render(text, ctx.results, ctx.display)
+    if shown.unresolved:
+        raise error(f"{{{shown.unresolved[0]}}} in the {what} names no figure or text that is held")
+    if lost := safe_text(shown.text, GivenAddresses(ctx, messages))[1]:
+        raise error(f"nobody gave the address {lost[0][:200]} in the {what}", fix="leave it out")
+    return shown.text.strip(), BRACED.findall(text)
 
 
 def _unknown(text: str, held: Held, now: date) -> Iterator[str]:

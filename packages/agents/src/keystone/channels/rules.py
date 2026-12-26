@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from keystone.core.errors import KeystoneError
+from keystone.core.principal import public_thread
 from keystone.core.run import RunContext
 from keystone.core.state import ASKED_BY_AGENT
 
@@ -29,6 +31,15 @@ class Worker:
 
 class ChannelError(KeystoneError):
     code = "channel.refused"
+
+
+def lasting_chat(agent: str, number: int = 1) -> str:
+    """The id of the one chat a person has with their assistant (`GET /assistant`); the next one once it was deleted."""
+    return agent if number == 1 else f"{agent}-{number}"
+
+
+def in_lasting_chat(ctx: RunContext) -> bool:
+    return bool(re.fullmatch(rf"{re.escape(ctx.frame.agent)}(-\d+)?", public_thread(ctx.thread_id or "")))
 
 
 def opened_by_agent(ctx: RunContext) -> bool:

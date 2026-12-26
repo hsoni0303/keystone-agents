@@ -28,12 +28,14 @@ from keystone.core.references import (
     find_result,
     path_text,
     resolve,
+    strings,
     unresolved_reason,
 )
 from keystone.core.results import InMemoryResultStore, Result
 from keystone.core.run import RunContext
 from keystone.core.specs import AgentSpec, GraphSpec, RemoteSpec
 from keystone.core.standing import StandingError
+from keystone.core.state import add_own_words
 from keystone.core.tooling import meta_of, parameters_of, writes
 from keystone.mcp.sessions import sessions_for
 from keystone.tools import ResultCapture, ToolGuard
@@ -285,6 +287,7 @@ async def _call(step: Step, ctx: RunContext, tools: Tools) -> str:
     tool, spec = tools[step.tool]
     takes = parameters_of(tool).get("properties") or {}
     args = {k: v for k, v in step.args.items() if k in takes} if step.tool in WORKING else _filled(step.args, ctx)
+    add_own_words(ctx, *strings(args))  # its person agreed to what it reads, such as the address of a page
     ctx.services |= {"spec": spec, "question": json.dumps(args, ensure_ascii=False, default=str)}
     asked = AIMessage("", tool_calls=[{"name": tool.name, "args": args, "id": f"again_{step.id}", "type": "tool_call"}])
     done = await _calling(tool).ainvoke({"messages": [asked]}, context=ctx)

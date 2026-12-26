@@ -7,8 +7,9 @@ import asyncio
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from keystone.channels.chats import chat_tools
 from keystone.channels.config import ChannelsConfig
-from keystone.channels.following import THERE, following_tools, work_there
+from keystone.channels.following import BEFORE, THERE, following_tools, handed_in, work_there
 from keystone.channels.handing import HandsOn
 from keystone.channels.rules import OPENED, ChannelError, Worker
 from keystone.channels.sending import SendsOn
@@ -24,7 +25,7 @@ from keystone.core.specs import AgentSpec
 from keystone.core.state import ENTRY, WITHHELD, add_own_words
 from keystone.storage import Channel, ChannelsHere, ChannelStore, LastingChannels
 from keystone.storage.shared import StoreInUse
-from keystone.tools import CHANGE_WORK, CHANNEL_TOOLS, FOLLOW_UP, OPEN_CHANNEL, OPEN_THREAD
+from keystone.tools import CHANGE_CHATS, CHANGE_WORK, CHANNEL_TOOLS, FOLLOW_UP, OPEN_CHANNEL, OPEN_THREAD
 
 if TYPE_CHECKING:
     from keystone.agents import Keystone
@@ -61,10 +62,10 @@ class Channels:
             keystone.builder.extra_tools.append(self._opens)
             if self.config.long_work == "send_on":
                 keystone.builder.extra_middleware.append(self._sends_on)
-        for tool in following_tools(self):
+        for tool in (*following_tools(self), *chat_tools(self)):
             tools.setdefault(tool.name, tool)
         keystone.builder.extra_middleware.append(self._hands_on)
-        keystone.builder.notes += [chat_along, work_there]
+        keystone.builder.notes += [chat_along, handed_in, work_there]
         if self.config.open_channels != "never":
             tools.setdefault(OPEN_CHANNEL, open_channel_tool(self))
         keystone.builder.forget()
@@ -179,7 +180,12 @@ class Channels:
         if placed is not None and placed.by_agent:
             add_own_words(ctx, *placed.said)
             ctx.services[OPENED] = placed
-            ctx.services[WITHHELD] = {*(ctx.service(WITHHELD) or ()), OPEN_THREAD, FOLLOW_UP, CHANGE_WORK}
+            if placed.after and self.threads is not None:
+                ctx.services[BEFORE] = [
+                    (work, await self.threads.answer(ctx.principal, work) if work.state == "finished" else None)
+                    for work in await self.threads.before(placed)]
+            ctx.services[WITHHELD] = {*(ctx.service(WITHHELD) or ()), OPEN_THREAD, FOLLOW_UP, CHANGE_WORK,
+                                      CHANGE_CHATS}
         elif FOLLOW_UP in self.keystone.agents[str(ctx.service(ENTRY))].tool_names():
             ctx.services[THERE] = await self.work(ctx.principal)
 

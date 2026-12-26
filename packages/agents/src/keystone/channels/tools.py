@@ -6,16 +6,17 @@ count as the person's words (`keystone.core.state`)."""
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Annotated, Any
 
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, create_model
 
+from keystone.channels.following import one_of
 from keystone.channels.rules import OPENED, ChannelError, opened_by_agent
 from keystone.context.recall import said_in
 from keystone.core.check import OWN
-from keystone.core.depth import depth_named
+from keystone.core.depth import DEPTH, depth_named
 from keystone.core.errors import KeystoneError
 from keystone.core.fencing import fence
 from keystone.core.holding import refused
@@ -90,6 +91,10 @@ def _arguments(workers: Collection[str], steps: Collection[str]) -> type[BaseMod
         "with_chat": (bool, Field(default=False, description=(
             "true when their message can't be understood without this chat (this, that, it, the same): the last "
             "messages go along"))),
+        "after": (list[str], Field(default_factory=list, description=(
+            "the titles of pieces opened before this one whose results it needs, as a comparison of two others does: "
+            "it begins once they have ended, and gets what they found. Open those first. Leave it out for a piece "
+            "that can begin now"))),
         "channel": (str | None, Field(default=None, description="the name of one of the person's channels"))}
     if workers:
         said["agent"] = (str, Field(description="who does it, one of the agents named above"))
@@ -108,7 +113,8 @@ def open_thread_tool(channels: Channels, spec: AgentSpec, agents: Mapping[str, A
     named += ["- an agent the person made, by its name"] if OWN in spec.directs else []
 
     async def open_thread(runtime: Runtime, title: str, about: str = "", with_chat: bool = False,
-                          channel: str | None = None, agent: str | None = None, depth: str | None = None) -> Shown:
+                          after: Sequence[str] = (), channel: str | None = None, agent: str | None = None,
+                          depth: str | None = None) -> Shown:
         ctx = current(runtime)
         person, store = ctx.principal, await channels.store()
         assert ctx.thread_id is not None
@@ -117,7 +123,7 @@ def open_thread_tool(channels: Channels, spec: AgentSpec, agents: Mapping[str, A
             if opened_by_agent(ctx):
                 raise ChannelError("this chat was opened by an agent: it can't open others", fix="do the work here")
             worker = await channels.worker(person, spec.directs, agent, str(ctx.service("entry")))
-            step = depth_named(steps, depth or worker.depth)
+            step = depth_named(steps, depth or worker.depth or ctx.service(DEPTH))
             asked = str(ctx.service("question") or "")
             title = _title(ctx, runtime, title, asked)
             about, addresses = given_along(ctx, messages_of(runtime), shortened(about.strip(), LONGEST_ABOUT_WORK))
@@ -128,7 +134,10 @@ def open_thread_tool(channels: Channels, spec: AgentSpec, agents: Mapping[str, A
             # the same for a call that is made again, after an answer or a crash
             id_ = uuid.uuid5(uuid.NAMESPACE_OID, f"{ctx.run_id}/{runtime.tool_call_id}").hex
             thread = thread_key(person, id_)
+            asked_there = f"{asked}\n\n{ctx.display.say(THIS_IS, about)}" if about else asked
             async with channels.opening:
+                before = [one_of(name, await channels.work(person), fix="Open that piece first, then this one")
+                          for name in after]
                 if await store.placed(thread) is None:
                     if await store.opened_by(ctx.run_id) >= channels.config.threads_per_question:
                         raise ChannelError("this question has opened as many chats as it may", fix="do the rest here")
@@ -140,27 +149,31 @@ def open_thread_tool(channels: Channels, spec: AgentSpec, agents: Mapping[str, A
                     await store.open(Placed(
                         thread=thread, owner=person.hashed_id(), channel=place.id if place else None, by_agent=True,
                         asked_in=ctx.thread_id, run_id=ctx.run_id, said=(said, *addresses), depth=step,
-                        chat=_said_here(runtime.state) if with_chat else ()))
+                        chat=_said_here(runtime.state) if with_chat else (),
+                        after=tuple(w.placed.thread for w in before)))
                     for follow in channels.on_open:
                         await follow(thread, ctx.thread_id)
                     if worker.begins is not None:
                         await worker.begins(thread)
-            question = f"{asked}\n\n{ctx.display.say(THIS_IS, about)}" if about else asked
-            await threads.ask(person, id_, title, worker.agent, question, ctx.incognito, depth=step)
+                await threads.ask(person, id_, title, worker.agent, asked_there, ctx.incognito, depth=step)
         except KeystoneError as exc:
             return refused(f"Not opened: {exc.advice}")
         ctx.emit("thread.opened", thread_id=id_, title=title, channel=place.name if place else None, agent=worker.name,
                  depth=step, takes=await threads.usual(worker.agent, step))
+        starts = " It begins once {} ended.".format(" and ".join(f"“{w.title}”" for w in before) + (
+            " have" if len(before) > 1 else " has")) if before else ""
         tells = TOLD_LATER if await channels.tells(ctx) else NOT_TOLD
         return told(f"“{title}” is being worked on by {worker.name} in a chat of its own, which the person sees beside "
                     f"this one. Its result comes there, not here: say that it is under way, and never what it will "
-                    f"find. That is no gap in your answer. {tells}")
+                    f"find. That is no gap in your answer.{starts} {tells}")
 
     return own_tool(open_thread, schema=_arguments(named, steps), holds=True, needs_person=True, does="starts",
                     description="\n".join([
         "Start a piece of work in a chat of its own, beside this one. For work that is long, or that the person will "
         "come back to by itself; not for a question you can answer here. Each piece they ask for by itself gets a "
-        "call of its own.", *(["Who can do it:", *named] if named else [])]))
+        "call of its own. Work that can't be one answer may be split into pieces that build on each other (`after`); "
+        "one agent that does it in one go is better wherever that is possible.",
+        *(["Who can do it:", *named] if named else [])]))
 
 
 def open_channel_tool(channels: Channels) -> BaseTool:

@@ -1,6 +1,7 @@
 """The folders of a Keystone's people. A file has one writer: another agent is told to write one of its own, and only
-the person may replace or delete any. Beside the files, where no program reaches, stands what is known of each, and the
-held result it was made from: read back, its figures still have their source, units and time."""
+the person may replace or delete any. A text that the person shares, agents write on too. Beside the files, where no
+program reaches, stands what is known of each, and the held result it was made from: read back, its figures still have
+their source, units and time."""
 
 from __future__ import annotations
 
@@ -74,9 +75,11 @@ class Folder:
         owner = self.owner(person)
         return self._place(owner, self._one(self.known(owner), path).path)
 
-    async def put(self, person: Principal, path: str, data: bytes) -> Kept:
-        """A file the person brings. It takes the place of one of that name, whoever wrote that."""
-        kept = kept_as(path, data, how="person", from_outside=True)
+    async def put(self, person: Principal, path: str, data: bytes, *, shared: bool = False,
+                  thread: str | None = None) -> Kept:
+        """A file the person brings. It takes the place of one of that name, whoever wrote that. `shared`: their
+        agents may write on it too; `thread`: the chat it belongs to."""
+        kept = kept_as(path, data, how="person", from_outside=True, shared=shared, thread=thread)
         return await asyncio.to_thread(self.write, self.owner(person), kept, data)
 
     async def delete(self, person: Principal, path: str) -> None:
@@ -102,15 +105,23 @@ class Folder:
     def read(self, owner: str, path: str) -> bytes:
         return self._place(owner, path).read_bytes()
 
-    def write(self, owner: str, kept: Kept, data: bytes, held: Result | None = None) -> Kept:
+    def write(self, owner: str, kept: Kept, data: bytes, held: Result | None = None, *, read: str | None = None
+              ) -> Kept:
         """Keep a file with what is known of it, and the result it was made from. Refused when somebody else wrote the
-        one that is there, or when it is too much."""
+        one that is there, or when it is too much. A shared one takes an agent's text only when the agent knows it as
+        it is: it wrote it last in this chat, or `read`, the sha256 of what it opened, is that of the file."""
         limits = self.config
         if len(data) > limits.max_bytes:
             raise FolderError(f"{kept.path} is larger than {limits.max_bytes:,} bytes")
         with self._changing(owner) as known:
             there = known.get(kept.path)
-            if there is not None and kept.by is not None and there.by != kept.by:
+            if there is not None and kept.by is not None and there.shared:
+                if there.sha256 != read and not there.last_by(kept.by, kept.thread):
+                    raise FolderError(f"{kept.path} is shared with the person, and you haven't read it as it is now",
+                                      fix=f"open_file('{kept.path}') first, and keep what they wrote")
+                kept = kept.model_copy(update={"shared": True, "thread": there.thread or kept.thread,
+                                               "from_outside": kept.from_outside or there.from_outside})
+            elif there is not None and kept.by is not None and there.by != kept.by:
                 raise FolderError(f"{kept.path} was written by {there.by or 'the person'}, and a file has one writer",
                                   fix="write a file of your own, under another name")
             others = [k for path, k in known.items() if path != kept.path]

@@ -23,9 +23,12 @@ agents:
 |---|---|
 | `GET /notes`, `GET /notes?search=lawn` | the person's notes, the last changed first; or those with these words, the best first |
 | `GET /notes?thread_id=t1` | those that belong to one chat |
-| `POST /notes` | a new one: `title`, `text`; `thread_id`, when it belongs to a chat |
+| `POST /notes` | a new one: `title`, `text`, `colour`; `thread_id`, when it belongs to a chat |
 | `POST /threads/{id}/messages/{answer id}/note` | one of an answer, whole or a part (`text`), under its question or a `title` |
-| `GET/PATCH/DELETE /notes/{id}` | one; change `title` or `text`; delete |
+| `GET/PATCH/DELETE /notes/{id}` | one; change `title`, `text` or `colour`; delete |
+
+A `colour` is one of `white`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple` and `pink`, for a client that
+shows notes as cards.
 
 A note of an answer also says what the answer rests on (`sources`: a page's address, a file with its page, or the tool,
 each with when it was read) and when it was given (`said_at`). Answers given before this version have no `sources`.

@@ -36,6 +36,7 @@ _SIGN_BEFORE = re.compile(rf"([{CURRENCY}])\s?$")
 _SCALE_AFTER = re.compile(rf"\s?(%|{SIGN_AFTER}|(?:percent|per cent|{CURRENCY_CODES}|k|M|bn)\b)")
 _TIME_AFTER = re.compile(rf"[\s{DASH}]?(minutes?|hours?|days?|weeks?|months?|years?)\b(?!\s+(?:on|over|to|by|ago)\b)")
 _COUNTED = {True: re.compile(r"[\s-]{1,2}([^\W\d_]{3,})"), False: re.compile(r"[\s-]{1,2}([^\W\d_]{4,})")}
+_NEXT = re.compile(r"[\s-]([^\W\d_]{4,})")
 """The word after a number, which says what it counts. After one in words a short one ("two in") says nothing."""
 _TWICE = re.compile(r"(\{[^{}]+\})((?:\s+[^\W\d_]+)?)\s*,\s*\1(?=\s*\))")
 """A figure and then its reference, as in a footnote, once both are the reference: "({a} loans, {a})"."""
@@ -97,15 +98,20 @@ def _cited_words(text: str, results: Results, *, whole: bool = False) -> Iterato
         yield from ((result.id, words) for words in said)
 
 
-def named_again(typed: TypedFigure, text: str, cites: str, results: Results) -> bool:
-    """Whether a typed figure stands in the words of something the same answer cites elsewhere (`cites`), before the
-    same word: "the 48-hour limit" after "up to 48 hours before"."""
+def named_again(typed: TypedFigure, text: str, cites: str, held: Held) -> bool:
+    """Whether a typed figure stands in the words of something the same answer cites elsewhere (`cites`), with the same
+    unit or before the same word: "the 48-hour limit" after "up to 48 hours before", "two large bags" after "2 bags"."""
+    if typed.kind is not None and typed.value is not None and any(
+            _says(words, typed, held.quantities, held.display) for _, words in _cited_words(cites, held.results)):
+        return True
     after = _COUNTED[typed.text[-1:].isdigit()].match(text, typed.end)
     if after is None:
         return False
-    word = after.group(1).removesuffix("s")
-    said = re.compile(rf"(?<![\w.,]){re.escape(typed.text)}[\s-]{{1,2}}{re.escape(word)}s?(?!\w)", re.IGNORECASE)
-    return any(said.search(words) for _, words in _cited_words(cites, results, whole=True))
+    number = {re.escape(typed.text), *([f"{typed.value:g}"] if typed.value is not None else [])}
+    counted = {after.group(1), *(m[1] for m in [_NEXT.match(text, after.end())] if m)}
+    what = "|".join(re.escape(word.removesuffix("s")) for word in counted)
+    said = re.compile(rf"(?<![\w.,])(?:{'|'.join(number)})[\s-]{{1,2}}(?:{what})s?(?!\w)", re.IGNORECASE)
+    return any(said.search(words) for _, words in _cited_words(cites, held.results, whole=True))
 
 
 def quoted_from(typed: TypedFigure, text: str, held: Held) -> str | None:
@@ -215,6 +221,8 @@ def why_refused(typed: TypedFigure, text: str, held: Held) -> str | None:
     counted = held.counted(typed, text)
     if counted is not None and counted.complete:
         return None
+    if equal and typed.value in held.said and all(f.value == typed.value for f in equal):
+        return None  # the person's own number, and what is held says the same
     if held.certain(typed, equal, text) is None and (held.is_given(typed) or held.is_stated(typed)):
         return None
     if counted is not None:
@@ -234,7 +242,7 @@ def typed_in(text: str, held: Held, cites: str = "", *, elsewhere: str = "") -> 
     found = []
     for typed in held.typed(text):
         if quoted_from(typed, f"{text} {cites}", held) or \
-                named_again(typed, text, elsewhere, held.results):
+                named_again(typed, text, elsewhere, held):
             continue
         if (why := why_refused(typed, text, held)) is None:
             continue

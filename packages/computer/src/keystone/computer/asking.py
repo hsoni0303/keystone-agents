@@ -16,7 +16,7 @@ from keystone.core.display import DEFAULT_DISPLAY, Display
 from keystone.core.words import phrase
 
 if TYPE_CHECKING:
-    from keystone.computer.computers import Computer
+    from keystone.computer.computers import Desk
 
 READING = frozenset({"scroll", "back", "wait", "tab", "hover"})
 STEPS = {"click": phrase("click {what}"), "type": phrase("type “{text}” into {what}"),
@@ -42,28 +42,28 @@ def _named(name: str) -> str:
     return f"“{name if len(name) <= NAME else name[:NAME] + '…'}”"
 
 
-def _said(computer: Computer, step: dict[str, Any], display: Display) -> str:
+def _said(desk: Desk, step: dict[str, Any], display: Display) -> str:
     """A step in words the person can judge."""
-    role, name = computer.element(step.get("ref"))
+    role, name = desk.element(step.get("ref"))
     return display.say(STEPS[step["do"]], what=_named(name) if name else role or display.say(THE_PAGE),
                        text=str(step.get("text") or ""))
 
 
-def weighty(computer: Computer, step: dict[str, Any], names: Sequence[str]) -> bool:
+def weighty(desk: Desk, step: dict[str, Any], names: Sequence[str]) -> bool:
     """Whether a step can't be taken back, as far as the words on what it presses tell. A file given is given."""
     if step["do"] == "attach":
         return True
     if step["do"] not in ("click", "press"):
         return False
-    called = computer.around(step.get("ref"))
+    called = desk.around(step.get("ref"))
     return any(re.search(rf"\b{re.escape(n)}\b", called, re.IGNORECASE) for n in names)
 
 
-def acts(computer: Computer, steps: Sequence[dict[str, Any]], names: Sequence[str]) -> list[dict[str, Any]]:
+def acts(desk: Desk, steps: Sequence[dict[str, Any]], names: Sequence[str]) -> list[dict[str, Any]]:
     """The steps that do more than read. A link only leads to another page, unless it leads nowhere (then the page's
     code waits for the click) or is called like a button that counts."""
     return [s for s in steps if s["do"] not in READING
-            and not (s["do"] == "click" and computer.leads(s.get("ref")) and not weighty(computer, s, names))]
+            and not (s["do"] == "click" and desk.leads(s.get("ref")) and not weighty(desk, s, names))]
 
 
 def filled(page: str, display: Display = DEFAULT_DISPLAY) -> list[str]:
@@ -96,23 +96,23 @@ def _bare(value: str | None) -> str:
     return (value or "").strip().strip('"')
 
 
-def question(computer: Computer, steps: Sequence[dict[str, Any]], url: str | None, thread: str | None,
+def question(desk: Desk, steps: Sequence[dict[str, Any]], url: str | None, thread: str | None,
              config: ComputerConfig, display: Display) -> tuple[str, bool] | None:
     """What to ask the person before these steps, and whether a yes holds for the site from then on. None: nothing.
     What a `ref` stands for must be known: a button nobody can name could be the one that pays."""
-    unknown = [s["ref"] for s in steps if s.get("ref") and not computer.element(s["ref"])[0]]
+    unknown = [s["ref"] for s in steps if s.get("ref") and not desk.element(s["ref"])[0]]
     if unknown:
         raise ComputerRefusedError(f"{', '.join(unknown)}: not on the page as you last read it. Look again")
-    acting = acts(computer, steps, config.always_ask)
+    acting = acts(desk, steps, config.always_ask)
     if not acting:
         return None
     site = host_of(url) if url and url.startswith(("http://", "https://")) else ""  # else a page of the browser's own
-    said = {"site": site or display.say(THIS_PAGE), "steps": "; ".join(_said(computer, s, display) for s in acting)}
-    grave = [s for s in acting if weighty(computer, s, config.always_ask)]
+    said = {"site": site or display.say(THIS_PAGE), "steps": "; ".join(_said(desk, s, display) for s in acting)}
+    grave = [s for s in acting if weighty(desk, s, config.always_ask)]
     if grave:
-        fields = "; ".join(filled(computer.page, display))
+        fields = "; ".join(filled(desk.page, display))
         return (display.say(ON_FORM, **said, fields=fields) if fields else display.say(ON_SITE, **said)), False
-    known = bool(site) and (thread or "", site) in computer.allowed
+    known = bool(site) and (thread or "", site) in desk.computer.allowed
     if config.confirm == "never" or on_site(url or "", config.act_on) or known:
         return None
     return display.say(MAY_ACT, **said), True

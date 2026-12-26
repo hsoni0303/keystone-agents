@@ -37,6 +37,10 @@ log = logging.getLogger("keystone.voice")
 NOTHING_CAME_S = 0.5
 """What a line's None stands for."""
 LOOK_AROUND_S = 0.2
+SURE_S = 0.3
+"""How much longer one listens before what may be the call's own voice is held for it, or for a person."""
+WARM_UP_S = 3.0
+"""A device learns to cancel its echo in the first seconds that something is played: until then more may come back."""
 LONGER = 1.5
 """How much longer each time it is quiet before a caller is told that the work goes on."""
 
@@ -69,6 +73,8 @@ class Call:
         """Those, and the rest of it, as they are said."""
         self._turns: asyncio.Queue[Turn] = asyncio.Queue()
         self._later: list[str] = []
+        self._doubted: float | None = None
+        """At what length of a turn it is told whether it is the call's own voice."""
         self._member = ""
         self._state, self._last_line = "", ""
         self._since = time.monotonic()
@@ -102,13 +108,35 @@ class Call:
         async for sound in self.line.sound():
             if sound == "hush":  # the work goes on
                 await self.mouth.drop()
-            elif (turn := await self.ears.feed(sound, NOTHING_CAME_S)) is not None:
-                self._turns.put_nowait(turn)
+            else:
+                turn = await self.ears.feed(sound, NOTHING_CAME_S)
+                await self._settle_doubt()
+                if turn is not None:
+                    self._turns.put_nowait(turn)
 
     async def _began(self) -> None:
+        self._doubted = None
+        echo = self.mouth.echo
+        if (self.mouth.speaking and echo.played_s < WARM_UP_S) or echo.comes_back(self.ears.turns.sound):
+            self._doubted = self.ears.turns.seconds + SURE_S
+        else:
+            await self._hold()
+
+    async def _hold(self) -> None:
+        """Somebody speaks: be silent."""
         if not self._wary:
             await self.mouth.pause()
         await self._tell_state()
+
+    async def _settle_doubt(self) -> None:
+        """What began like the call's own voice either goes on like it or is a person."""
+        if self._doubted is None or not self.ears.turns.speaking or self.ears.turns.seconds < self._doubted:
+            return
+        self._doubted = None
+        if self.mouth.echo.comes_back(self.ears.turns.sound):
+            self._not_theirs()
+        else:
+            await self._hold()
 
     @property
     def _wary(self) -> bool:
@@ -123,11 +151,18 @@ class Call:
             await self._failed(exc.code, exc.message, exc.fix)
             return Heard("")
 
+    def _not_theirs(self) -> None:
+        """It was the call's own voice: go on as if nothing was heard."""
+        self.mouth.echo.learn(ours=True)
+        self.ears.drop()
+        self.mouth.go_on()
+
+    def _is_ours(self, text: str, sound: bytes, *, over_us: bool) -> bool:
+        return (over_us and is_echo(text, self.mouth.lately)) or self.mouth.echo.comes_back(sound)
+
     async def _so_far(self, heard: Heard) -> None:
-        if self.ears.over_us and is_echo(heard.text, self.mouth.lately):
-            self.mouth.echo.learn(ours=True)
-            self.ears.drop()
-            self.mouth.go_on()
+        if self._is_ours(heard.text, self.ears.turns.sound, over_us=self.ears.over_us):
+            self._not_theirs()
         elif heard.text:
             if not (self._wary and few(heard.text)):
                 await self.mouth.pause()
@@ -148,7 +183,7 @@ class Call:
 
     async def _taken(self, turn: Turn) -> None:
         text = turn.heard.text
-        nobody = not text or (turn.over_us and is_echo(text, self.mouth.lately))
+        nobody = not text or self._is_ours(text, turn.sound, over_us=turn.over_us)
         self.mouth.echo.learn(ours=nobody)
         if nobody:
             return
@@ -179,9 +214,10 @@ class Call:
 
     async def _add(self, text: str) -> None:
         """Give the working agent what they said; what it takes no more is their next question."""
-        await self.mouth.drop("line")
+        broken = await self.mouth.drop("line")
         if await self.work.add(text):
-            self._say_line(self.lines.noted)
+            if broken is None or self.lines.noted not in broken.pieces:  # who talks over that has no use for it again
+                self._say_line(self.lines.noted)
         elif self.work.going:
             self._later.append(text)
         else:

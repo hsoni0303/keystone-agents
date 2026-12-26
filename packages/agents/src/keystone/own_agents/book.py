@@ -9,8 +9,8 @@ from collections.abc import Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, get_args
 
-from keystone.agents.unattended import Unattended
-from keystone.channels.rules import Worker
+from keystone.agents.unattended import NOTHING_TO_TELL, Unattended
+from keystone.channels.rules import Worker, lasting_chat
 from keystone.core.check import OWN
 from keystone.core.depth import depth_named
 from keystone.core.errors import KeystoneError, Problem, existing, setting_problem
@@ -22,22 +22,34 @@ from keystone.core.run import RunContext
 from keystone.core.specparts import FileTool
 from keystone.core.specs import AgentSpec, OrchestratorSpec
 from keystone.core.standing import StandingAgent
-from keystone.core.state import ENTRY, REMOVED, WITHHELD, add_own_words
+from keystone.core.state import ENTRY, REMOVED, SPEAKS_AS, WITHHELD, add_own_words
 from keystone.core.strict import Strict
 from keystone.documents import Attachments
 from keystone.own_agents.config import OwnAgentsConfig
+from keystone.own_agents.messages import (
+    ASSISTANT,
+    IN_GROUP,
+    MESSAGE,
+    AgentMessage,
+    Back,
+    Post,
+    Reached,
+    in_chat,
+    message_told,
+    message_tool,
+)
 from keystone.own_agents.tool import own_agent_tools
 from keystone.standing.trying import INSTEAD_OF, Tried, tried_once
 from keystone.storage import LastingOwnAgents, OwnAgent, OwnAgentsHere, OwnAgentStore
 from keystone.storage.shared import StoreInUse
-from keystone.tools import OWN_AGENT_TOOLS, SHELVES, FileShelf
+from keystone.tools import MESSAGE_AGENT, OPEN_THREAD, OWN_AGENT_TOOLS, SHELVES, FileShelf
 
 if TYPE_CHECKING:
     from keystone.agents import Keystone
     from keystone.agents.build import Builder
     from keystone.standing import Standing
 
-LONGEST = {"name": 80, "does": 300, "look": 80}
+LONGEST = {"name": 80, "label": 40, "does": 300, "look": 80}
 THIS = "own_agent"
 """The service with the agent whose chat a run is in."""
 THEIRS = "their_own_agents"
@@ -55,6 +67,9 @@ HANDS_ON = "hand_on"
 """Never theirs: the other agent has all of its tools in the same chat."""
 HELPERS = "task"
 """Deep Agents' tool for sub-agents (`subagents:`)."""
+GROUP = "own_agents_group"
+"""The service with the members of the group chat a run is in."""
+MOST_IN_GROUP = 6
 TRIES = "Its person tries it out before they make it."
 
 
@@ -71,10 +86,13 @@ class OwnDraft(Strict):
 
     name: str
     does: str
+    label: str = ""
     instructions: str = ""
     tools: list[str] = []
     depth: str | None = None
     look: str = ""
+    members: list[str] = []
+    """A group chat of these others, by their ids. It has no tools and no jobs of its own."""
 
 
 class OwnAgents:
@@ -83,7 +101,7 @@ class OwnAgents:
         """`config`: the project's `own_agents:` section unless given."""
         self.keystone = keystone
         self.config, self.given = settings_of(OwnAgentsConfig, "own_agents", keystone.project, config)
-        self.entry = self.config.entry or next(iter([*keystone.entry, *keystone.agents]), "")
+        self.entry = _entry(keystone, self.config)
         self.store: StoreInUse[OwnAgentStore] = StoreInUse(keystone, store, OwnAgentsHere, LastingOwnAgents)
         chats = keystone.attachments
         self.files = Attachments(
@@ -91,6 +109,8 @@ class OwnAgents:
                                             "keep_days": None}),
             keystone.builder.root, chats.see, holder="agent", prefix="own")
         self._listing = False
+        self.post: Post | None = None
+        """Who brings what agents write to each other: the server."""
         keystone.services["own_agents"] = self
         if not self:
             return
@@ -99,7 +119,7 @@ class OwnAgents:
         keystone.depth_of = self._depth
         keystone.on_forget.append(self._chat_deleted)
         keystone.on_run.append(self._note)
-        keystone.builder.notes += [_told, self._team_told, self._asked_by_name]
+        keystone.builder.notes += [message_told, _told, self._team_told, self._asked_by_name]
         keystone.builder.extra_tools.append(self._tools)
         keystone.builder.forget()
 
@@ -117,26 +137,16 @@ class OwnAgents:
 
     def _tools(self, spec: AgentSpec, builder: Builder) -> list[Any]:
         asked = OWN_AGENT_TOOLS & set(spec.tool_names())
-        return [] if self._listing or not asked else [t for t in own_agent_tools(self) if t.name in asked]
+        return [] if self._listing or not asked else [
+            t for t in (*own_agent_tools(self), message_tool(self)) if t.name in asked]
 
     def choices(self) -> dict[str, str]:
         """The tools a person can give to one of theirs, each with what it is for."""
-        spec, builder = self.keystone.agents[self.entry], self.keystone.builder
         self._listing = True  # the tools that make an agent list these
         try:
-            tools = builder.tools_for(spec)
+            return _choices(self.keystone, self.keystone.agents[self.entry])
         finally:
             self._listing = False
-        always = set(ALWAYS)
-        if builder.memory:
-            always |= {t.name for t in builder.memory.tools(builder.remembers(spec.name), can_ask=True)}
-        found = {t.name: _first_sentence(t.description) for t in tools
-                 if t.name not in always | TEAM_TOOLS | OWN_AGENT_TOOLS}
-        if isinstance(spec, OrchestratorSpec) and (members := [m.name for m in spec.member_refs()]):
-            found[TEAM] = f"Give work to {', '.join(self.keystone.label(m) for m in members)}."
-        if spec.filesystem is not None:
-            found[FILES] = "Keep working files: read, write and change them."
-        return found | ({HELPERS: "Give parts of the work to helpers."} if spec.subagents else {})
 
     # what people do
 
@@ -161,6 +171,7 @@ class OwnAgents:
             raise OwnAgentError(f"there are {self.config.most} agents already", fix="delete one first")
         made = OwnAgent(id=new_id(), owner=person.hashed_id(), **self._words(draft.model_dump()))
         self._free(made.name, there)
+        self._members(made.members, there)
         return made
 
     async def make(self, person: Principal, draft: OwnDraft, jobs: Sequence[Mapping[str, Any]] = ()) -> OwnAgent:
@@ -188,8 +199,10 @@ class OwnAgents:
         """The changes as they would be kept; refused when they can't be."""
         await self.get(person, id)
         kept = self._words(changes)
+        others = [a for a in await self.all(person) if a.id != id]
         if "name" in kept:
-            self._free(kept["name"], [a for a in await self.all(person) if a.id != id])
+            self._free(kept["name"], others)
+        self._members(kept.get("members") or [], others)
         return kept
 
     async def delete(self, person: Principal, id: str) -> None:
@@ -203,10 +216,16 @@ class OwnAgents:
         if memory and memory.knows(person):
             await memory.within(_place(id)).clear(person)
 
+    @staticmethod
+    def _members(ids: Sequence[str], there: Sequence[OwnAgent]) -> None:
+        if ids and (not 1 < len(set(ids)) <= MOST_IN_GROUP or
+                    not set(ids) <= {a.id for a in there if not a.members}):
+            raise OwnAgentError("a group has two to six of the person's agents")
+
     def _words(self, said: Mapping[str, Any]) -> dict[str, Any]:
         """What was said, as it is kept."""
         kept = dict(said)
-        for field in ("name", "does", "instructions", "look"):
+        for field in ("name", "label", "does", "instructions", "look"):
             if field not in kept:
                 continue
             text = str(kept[field]).strip()
@@ -319,6 +338,48 @@ class OwnAgents:
         existing(self.team().get(name), f"agent '{name}' in a team")
         await (await self.store()).remove(person.hashed_id(), name, back=back)
 
+    # what they write to each other
+
+    def at_work(self) -> Post:
+        if self.post is None:
+            raise OwnAgentError("agents write to each other on a server only", fix="do it here")
+        return self.post
+
+    @property
+    def assistant(self) -> str | None:
+        return next((n for n in self.keystone.entry if self.keystone.agents[n].role == "assistant"), None)
+
+    async def reached(self, ctx: RunContext, to: str) -> Reached:
+        """Whom a name stands for; never the one that writes, nor its own group."""
+        wanted, me = " ".join(to.split()).strip("“”\"").casefold(), await self._of(ctx)
+        there = [Reached(a.name, self.entry, home_of(a.id), a.id) for a in await self.all(ctx.principal)
+                 if me is None or (a.id != me.id and me.id not in a.members)]
+        if self.assistant is not None and (me is not None or ctx.service(ENTRY) != self.assistant):
+            there.append(Reached(self.keystone.label(self.assistant), self.assistant, self.assistant))
+        found = next((r for r in there if r.name.casefold() == wanted or (r.own is None and wanted == ASSISTANT)), None)
+        if found is None or ctx.incognito:
+            raise OwnAgentError(f"there is no agent '{to}' to write to from here", fix=(
+                f"use one of: {', '.join(r.name if r.own else ASSISTANT for r in there) or 'nobody yet'}"))
+        return found
+
+    async def speaker(self, ctx: RunContext) -> str:
+        me = await self._of(ctx)
+        return me.name if me is not None else self.keystone.label(str(ctx.service(ENTRY)))
+
+    async def answers_to(self, ctx: RunContext) -> Back:
+        """This chat; for one that works on a job by itself its lasting one, where its person finds it."""
+        me = await self._of(ctx)
+        chat = lasting_chat(home_of(me.id)) if me is not None and ctx.alone else in_chat(ctx)
+        return Back(thread_id=chat, title=await self.speaker(ctx), agent=str(ctx.service(ENTRY)), alone=ctx.alone)
+
+    async def speak(self, person: Principal, chat: str, question: str) -> list[str]:
+        """Who answers a question in a group chat, in their order: those it names, else all. Empty in any other."""
+        there = await self.all(person)
+        id = (await self.whose(person, [chat])).get(chat)
+        group = next((a for a in there if a.id == id), None)
+        members = [a for m in (group.members if group else []) for a in there if a.id == m]
+        return [a.id for a in members if _says(question.casefold(), a.name.casefold())] or [a.id for a in members]
+
     # what runs find
 
     async def _of(self, ctx: RunContext) -> OwnAgent | None:
@@ -331,9 +392,22 @@ class OwnAgents:
             id = (await store.of([chat])).get(chat) if chat and ctx.service(ENTRY) in (None, self.entry) else None
             if id is not None and (found := await store.get(ctx.principal.hashed_id(), id)) is None:
                 raise GoneError("the agent of this chat was deleted", fix="start a new chat")
+            if id is not None and found is not None and found.members:
+                found = await self._speaking(ctx, found)
             ctx.services[THIS] = found if id is not None else None
         there: OwnAgent | None = ctx.services[THIS]
         return there
+
+    async def _speaking(self, ctx: RunContext, group: OwnAgent) -> OwnAgent:
+        """The member of a group whose turn it is."""
+        message: AgentMessage | None = ctx.service(MESSAGE)
+        turn = message.turn if message is not None else []  # the server says whose it is
+        there = {a.id: a for a in await self.all(ctx.principal)}
+        if not turn or turn[0] not in there:
+            raise GoneError("nobody is left in this group", fix="add an agent to it, or delete it")
+        speaks = there[turn[0]]
+        ctx.services |= {SPEAKS_AS: speaks.name, GROUP: [there[m] for m in group.members if m in there]}
+        return speaks
 
     async def _depth(self, ctx: RunContext) -> str | None:
         found = await self._of(ctx)
@@ -352,13 +426,16 @@ class OwnAgents:
             if entry in gone:
                 raise OwnAgentError(f"you removed {self.keystone.label(entry)} from your team",
                                     fix="bring it back first")
-            if OWN in self.keystone.agents[entry].directs:
+            if {OWN, MESSAGE_AGENT} & {*self.keystone.agents[entry].directs, *self.keystone.agents[entry].tool_names()}:
                 ctx.services[THEIRS] = await self.all(ctx.principal)
             return
+        ctx.services[THEIRS] = [a for a in await self.all(ctx.principal) if a.id != made.id]
         without = set(self.choices()) - set(made.tools)
         for name, tools in ((TEAM, TEAM_TOOLS), (FILES, FILE_TOOLS)):
             without |= tools if name in without else set()
-        ctx.services[WITHHELD] = {*(ctx.service(WITHHELD) or ()), *without, *OWN_AGENT_TOOLS, HANDS_ON}
+        # in a group they hear each other anyway
+        without |= OWN_AGENT_TOOLS - (set() if ctx.service(GROUP) else {MESSAGE_AGENT})
+        ctx.services[WITHHELD] = {*(ctx.service(WITHHELD) or ()), *without, HANDS_ON}
         add_own_words(ctx, made.instructions, made.does, made.name)
         ctx.services[SHELVES] = [*(ctx.service(SHELVES) or []), FileShelf(
             self.files, self.key(ctx.principal, made.id), f"given to “{made.name}” by the person, for all its chats")]
@@ -375,7 +452,8 @@ class OwnAgents:
         said = [f"The person removed these from their team: {', '.join(gone)}. Give them no work, and don't offer "
                 "it."] if gone else []
         if made := ctx.service(THEIRS):
-            said += ["Agents that the person made themselves, for open_thread:",
+            for_ = [t for t in (OPEN_THREAD, MESSAGE_AGENT) if t in spec.tool_names()]
+            said += [f"Agents that the person has, for {' and '.join(for_)}:",
                      *(f"- {a.name}: {a.does}" for a in made)]
         return "\n".join(said) or None
 
@@ -394,6 +472,11 @@ class OwnAgents:
 
 
 OWN_PLACE = "own-"
+
+
+def home_of(id: str) -> str:
+    """The one chat of an agent that stays, where others write to it (its first id: `lasting_chat`)."""
+    return f"bot-{id}"
 
 
 def _place(id: str) -> str:
@@ -418,12 +501,33 @@ def _told(ctx: RunContext, question: str, state: dict[str, Any]) -> str | None:
     made: OwnAgent | None = ctx.service(THIS)
     if made is None or ctx.frame.depth:
         return None
-    said = f"Here you are “{made.name}”, an agent that the person made. What it is for, in their words: {made.does}"
+    said = f"Here you are “{made.name}”, one of this person's lasting teammates. Your job, in their words: {made.does}"
     if made.instructions:
         said += ("\nHow they want it to work, in their words. It says how, and what to do when they ask for that work; "
                  "what they ask now comes first, however small. It allows nothing that needs their yes:\n"
                  f"{made.instructions}")
+    said += ("\nThis is kept already: note none of it down. What you write for somebody else holds only what you were "
+             "told or found; what you don't know, leave out, and invent no details.")
+    if group := ctx.service(GROUP):
+        said += "\n" + IN_GROUP.format(who=", ".join(f"{a.name} ({a.does})" for a in group), name=made.name,
+                                       token=NOTHING_TO_TELL)
     return said
+
+
+def _choices(keystone: Keystone, spec: AgentSpec) -> dict[str, str]:
+    builder = keystone.builder
+    tools = builder.tools_for(spec)
+    always = set(ALWAYS)
+    if builder.memory:
+        always |= {t.name for t in builder.memory.tools(builder.remembers(spec.name), can_ask=True)}
+    found = {t.name: _first_sentence(t.description) for t in tools
+             if t.name not in always | TEAM_TOOLS | OWN_AGENT_TOOLS}
+    if isinstance(spec, OrchestratorSpec) and (members := [m.name for m in spec.member_refs()]):
+        does = {keystone.label(m): _first_sentence(keystone.agents[m].description).rstrip(".") for m in members}
+        found[TEAM] = f"Give work to others: {'; '.join(f'{name} ({what})' for name, what in does.items())}."
+    if spec.filesystem is not None:
+        found[FILES] = "Keep working files: read, write and change them."
+    return found | ({HELPERS: "Give parts of the work to helpers."} if spec.subagents else {})
 
 
 def own_agent_problems(keystone: Keystone) -> list[Problem]:
@@ -431,7 +535,23 @@ def own_agent_problems(keystone: Keystone) -> list[Problem]:
     if keystone.project is None or "own_agents" not in keystone.project.sections or not keystone.features.own_agents:
         return []
     config, _ = settings_of(OwnAgentsConfig, "own_agents", keystone.project)
-    if config.entry is None or config.entry in keystone.agents:
-        return []
-    return [setting_problem("own_agents.entry", f"'{config.entry}' is no agent here",
-                            f"name one of: {', '.join(sorted(keystone.agents))}")]
+    entry = _entry(keystone, config)
+    if entry not in keystone.agents:
+        return [setting_problem("own_agents.entry", f"'{entry}' is no agent here",
+                                f"name one of: {', '.join(sorted(keystone.agents))}")]
+    spec, depths = keystone.agents[entry], keystone.builder.depths
+    # a server's tools are listed when the first question comes; until then they are those the project names
+    served, spec = spec.mcp, spec.model_copy(update={"mcp": None})
+    there = {*(_choices(keystone, spec) if config.ready else ()), *(served.tools or () if served else ())}
+    unsure = served is not None and served.tools is None
+    return [
+        *(setting_problem(f"own_agents.ready.{one.name}", f"{entry} has no tool '{tool}' to give it",
+                          f"use some of: {', '.join(sorted(there))}")
+          for one in config.ready for tool in one.tools if tool not in there and not unsure),
+        *(setting_problem(f"own_agents.ready.{one.name}", f"there is no depth '{one.depth}'",
+                          f"use one of: {', '.join(depths) or 'none are set'}")
+          for one in config.ready if one.depth is not None and one.depth not in depths)]
+
+
+def _entry(keystone: Keystone, config: OwnAgentsConfig) -> str:
+    return config.entry or next(iter([*keystone.entry, *keystone.agents]), "")

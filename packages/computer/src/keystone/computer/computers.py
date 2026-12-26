@@ -4,6 +4,7 @@ for a while, and never used by the agent while the person has it in hand."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import logging
@@ -12,6 +13,7 @@ import shutil
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import takewhile
 from pathlib import Path
 from typing import Any, Literal
@@ -44,6 +46,15 @@ _RUNS = re.compile(r"[\"']?\s*(?:javascript|data|vbscript|blob):", re.IGNORECASE
 Hand = Literal["agent", "person"]
 
 
+@dataclass(frozen=True)
+class Wanted:
+    """A page that lets only a person in: which site, and the chat that goes on when they are through."""
+
+    site: str
+    thread: str | None
+    since: datetime
+
+
 @dataclass(eq=False)
 class Computer:
     key: str
@@ -63,13 +74,15 @@ class Computer:
     watched: float = 0.0
     """When its person last looked at the live screen."""
     shown: bool = False
-    """A page has been open there."""
+    """The browser has been open there."""
     allowed: set[tuple[str, str]] = field(default_factory=set)
     """(chat, site): where the person let agents type and click."""
-    page: str = ""
-    """The page as an agent last read it: what a `ref` stands for."""
+    desks: dict[str | None, Desk] = field(default_factory=dict)
+    """Where each chat works on it."""
     tried: dict[str, int] = field(default_factory=dict)
     """How often an agent has worked on the captcha of a site."""
+    wanted: dict[str | None, Wanted] = field(default_factory=dict)
+    """The pages that wait for the person now, by chat."""
     questions: dict[str, str] = field(default_factory=dict)
     """What the person was asked, by the step that waits for their yes."""
     terminals: set[asyncio.Task[None]] = field(default_factory=set)
@@ -78,14 +91,19 @@ class Computer:
     """Called before it changes hands, with whom it goes to."""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     running: bool = False
+    asking: int = 0
+    """How many requests are going on."""
 
     @property
     def shows(self) -> bool:
         """Whether there is something to see on its screen, which is empty until a page is open."""
         return self.running and (self.machine.desktop or self.shown)
 
-    async def give(self, to: Hand) -> None:
-        """Put it into the hand of the person or of the agent."""
+    def desk(self, chat: str | None) -> Desk:
+        return self.desks.setdefault(chat, Desk(self, chat))
+
+    async def give(self, to: Hand, chat: str | None = None) -> None:
+        """Put it into the hand of the person, with the page of that chat before them, or of the agent."""
         if to == self.hand:
             self.declined += to == "agent"
             return
@@ -99,6 +117,8 @@ class Computer:
             task.cancel()
         if self.running:
             with contextlib.suppress(KeystoneError):  # a machine whose image is older knows nothing of it
+                if to == "person" and (not self.shows or (chat in self.desks and self.desks[chat].url)):
+                    await self.ask("show", for_person=True, who=chat or "")  # else they take over an empty screen
                 await self.ask("handed", to=to, for_person=True)
         await asyncio.to_thread(self.machine.handed, to)
 
@@ -127,27 +147,53 @@ class Computer:
             await shell.wait()
 
     async def ask(self, what: str, *, for_person: bool = False, **fields: Any) -> dict[str, Any]:
-        """A request to its browser or screen. What an agent asks for is not done while the person has it in hand, and
-        isn't told when they took it meanwhile: it would show what they do."""
+        """A request to it. Several chats may ask at once, each for its own page (`Desk.ask`)."""
         turns = self.turns
         if self.hand == "person" and not for_person:
             raise ComputerRefusedError("the person has the computer in hand now")
         self.used = time.monotonic()
-        async with self.lock:
-            if self.net is not None:
-                fields["way"] = self.net.word
+        if self.net is not None:
+            fields["way"] = self.net.word
+        self.asking += 1
+        try:
             found = await self.machine.ask(what, **fields)
+        finally:
+            self.asking -= 1
         if self.net is not None and found.get("url"):
             found["reached"] = self.net.reached(found["url"])
-        self.shown = self.shown or str(found.get("url") or "").startswith(("http://", "https://"))
+        self.shown = self.shown or what == "show" or str(found.get("url") or "").startswith(("http://", "https://"))
         if turns != self.turns and not for_person:
             raise ComputerRefusedError("the person took the computer in hand meanwhile. Look again when they have "
                                        "given it back")
-        if "text" in found and self.hand == "agent":  # what the person has open is kept nowhere
-            self.page = found["text"]
-            if not found.get("captcha"):  # it is through, or never met one
-                self.tried.pop(host_of(found["url"] or ""), None)
+        if "text" in found and self.hand == "agent" and not found.get("captcha"):  # it is through, or never met one
+            self.tried.pop(host_of(found["url"] or ""), None)
         return found
+
+
+@dataclass(eq=False)
+class Desk:
+    """The place of one chat on a computer: a page of its own in the browser, whose sign-ins and files all share."""
+
+    computer: Computer
+    chat: str | None
+    page: str = ""
+    """The page as an agent last read it: what a `ref` stands for."""
+    url: str = ""
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def ask(self, what: str, *, for_person: bool = False, **fields: Any) -> dict[str, Any]:
+        """A request to its page. What an agent asks for is not done while the person has the computer in hand, and
+        isn't told when they took it meanwhile: it would show what they do."""
+        async with self.lock:
+            found = await self.computer.ask(what, for_person=for_person, who=self.chat or "", **fields)
+        self.url = str(found.get("url") or self.url)
+        if "text" in found and self.computer.hand == "agent":  # what the person has open is kept nowhere
+            self.page = found["text"]
+        return found
+
+    async def glance(self) -> bytes:
+        """A picture of its page, for the person, whatever is in front."""
+        return base64.b64decode((await self.computer.machine.ask("glance", who=self.chat or ""))["picture"])
 
     async def enter(self, ref: str, value: str, site: str) -> None:
         """Type what the person gave into a field of the page, if it is still the site they were asked about. The value
@@ -233,6 +279,10 @@ class Computers:
             whose = person.hashed_id()
         return hashlib.sha256(f"{self.config.name or self.root.resolve()}\n{whose}".encode()).hexdigest()[:20]
 
+    def wanting(self, person: Principal) -> list[Wanted]:
+        """The pages that wait for the person to take a computer of theirs."""
+        return [w for c in self._all.values() if c.owner == person.hashed_id() for w in c.wanted.values()]
+
     def of(self, person: Principal, thread: str | None = None) -> Computer | None:
         """The person's computer, when there is one."""
         return self._all.get(self.key(person, thread))
@@ -275,7 +325,7 @@ class Computers:
         if wanted.running or over <= 0:
             return
         moment_ago = time.monotonic() - LEFT_ALONE_S
-        free = sorted((c for c in others if c.hand == "agent" and max(c.used, c.watched) < moment_ago),
+        free = sorted((c for c in others if c.hand == "agent" and not c.asking and max(c.used, c.watched) < moment_ago),
                       key=lambda c: c.used)
         if len(free) < over:
             raise ComputerRefusedError("all computers of this server are in use; try again later")
@@ -285,6 +335,7 @@ class Computers:
     async def stop(self, computer: Computer) -> None:
         async with computer.lock:
             computer.running, computer.hand, computer.shown = False, "agent", False
+            computer.desks.clear()
             if computer.net is not None:
                 computer.net.by_person = False
             await asyncio.to_thread(computer.machine.stop)
@@ -308,6 +359,9 @@ class Computers:
         for one in self._all.values():
             one.allowed = {(chat, site) for chat, site in one.allowed if chat != thread}
             one.walls = {(chat, site): n for (chat, site), n in one.walls.items() if chat != thread}
+            if one.desks.pop(thread, None) is not None and one.running and one.hand == "agent":
+                with contextlib.suppress(KeystoneError):
+                    await one.ask("leave", who=thread)
         key = self.key(ANONYMOUS, thread)
         if self.config.ssh.shared:
             return

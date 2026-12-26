@@ -15,9 +15,10 @@ from langchain_core.tools import BaseTool
 from pydantic import Field
 
 from keystone.computer.asking import acts, question
-from keystone.computer.computers import Computer, Computers
+from keystone.computer.computers import Computer, Computers, Desk
+from keystone.computer.config import OWN_CHOICES, ComputerConfig, OwnChoices
 from keystone.computer.machine import ComputerRefusedError
-from keystone.core.addresses import GivenAddresses, count_page, host_of, on_site
+from keystone.core.addresses import GivenAddresses, count_page, host_of, on_site, shut_sites
 from keystone.core.errors import KeystoneError
 from keystone.core.fencing import fence
 from keystone.core.holding import Shown, heard, hold, refused, view_of
@@ -54,6 +55,8 @@ ASKED_ENOUGH = 2
 """How often one chat has the person get through something on one site."""
 CLOSED = ("{site} is closed to agents here. You may read the page the person opened there, and nothing more: open, "
           "click and type nothing on it")
+CLOSED_BY_THEM = ("the person closed {site} to their agents. Leave it: use another source, or say what couldn't be "
+                  "reached")
 YOURS = phrase("{why} The computer is yours; tell me when you are done.")
 SCREEN = "the whole screen"
 """Stands for a site where the person said yes to everything on the screen."""
@@ -110,6 +113,9 @@ class _Work:
                                        "Look again before you go on")
         return found
 
+    async def desk(self, ctx: RunContext) -> Desk:
+        return (await self.computer(ctx)).desk(ctx.thread_id)
+
     def allowed(self, ctx: RunContext, computer: Computer, said: str, *, site: str | None = None) -> None:
         """Go on only with the person's yes, to this and nothing else: the page may have moved on while they read.
         `site`: where it holds from then on."""
@@ -129,14 +135,25 @@ class _Work:
         if site is not None:
             computer.allowed.add((ctx.thread_id or "", site))
 
-    def open_to_us(self, url: str) -> None:
+    def rules(self, ctx: RunContext) -> ComputerConfig:
+        """What counts for this person: the project's settings, and over them their own."""
+        own: OwnChoices | None = ctx.service(OWN_CHOICES)
+        return own.over(self.config) if own else self.config
+
+    def open_to_us(self, ctx: RunContext, url: str) -> None:
         if on_site(url, self.computers.blocked):
             raise ComputerRefusedError(CLOSED.format(site=host_of(url)))
+        self.left_alone(ctx, url)
+
+    def left_alone(self, ctx: RunContext, url: str) -> None:
+        own: OwnChoices | None = ctx.service(OWN_CHOICES)
+        if own and on_site(url, own.closed):
+            raise ComputerRefusedError(CLOSED_BY_THEM.format(site=host_of(url)))
 
     def captcha(self, ctx: RunContext, computer: Computer, site: str, *, may_ask: bool) -> bool:
         """Whether the agent may work on the captcha it is about to touch, as `captchas` says. False: not in this call,
         whose one question was another (`may_ask`)."""
-        way, tried = self.config.captchas, computer.tried.get(site, 0)
+        way, tried = self.rules(ctx).captchas, computer.tried.get(site, 0)
         if way == "person" or tried >= CAPTCHA_TRIES:
             raise ComputerRefusedError(LEAVE_IT)
         if way == "ask" and tried == 0:
@@ -152,6 +169,10 @@ class _Work:
     def page(self, ctx: RunContext, found: dict[str, Any], tool: str, *, typed: Sequence[str] = ()) -> Shown:
         """A page as the agent reads it, held so that its figures can be cited. All that the site chose, such as the
         names of its files, stands inside the fence. `typed`: what the agent wrote there, which the page may repeat."""
+        try:
+            self.left_alone(ctx, found["url"] or "")  # a page may lead to another site
+        except ComputerRefusedError as exc:
+            return _told(exc, "Not shown")
         value = {"url": found["url"], "title": found["title"], "text": found["text"]}
         if not (reached := found.get("reached", True)):
             del value["url"]  # nobody was there: an address that is held may be opened and shown as a link
@@ -161,7 +182,7 @@ class _Work:
                       caveats=theirs, fresh_at=dt.datetime.now(dt.UTC))
         text, most = found["text"], self.config.page_chars
         notes = [found["stopped"], *theirs] if found.get("stopped") else theirs[:]
-        notes += [MET[self.config.captchas]] if found.get("captcha") and self.can_ask else []
+        notes += [MET[self.rules(ctx).captchas]] if found.get("captcha") and self.can_ask else []
         if len(text) > most:
             text = text[:most].rsplit("\n", 1)[0]
             notes.append(f"the page goes on: find the rest with read_back('{result.id}', search='...')")
@@ -203,15 +224,19 @@ def _told(exc: KeystoneError, done: str = "Not done") -> Shown:
 def _reading(work: _Work) -> list[BaseTool]:
     async def browser_open(url: str, runtime: Runtime) -> Shown:
         """Open an address in the browser of your computer, and read the page. Give it by reference
-        ({w1.results[0].url}) or exactly as the person or a page wrote it."""
+        ({w1.results[0].url}) or exactly as the person or a page wrote it. Of any site you know, you may open the
+        front page (https://www.example.com) and go on from there: do so when a search finds nothing."""
         ctx, address = current(runtime), url
         try:
-            given = GivenAddresses(ctx, messages_of(runtime), work.config.act_on)
+            given = GivenAddresses(ctx, messages_of(runtime), work.rules(ctx).act_on)
             address = given.found(url)
-            work.open_to_us(address)
+            work.open_to_us(ctx, address)
+            if host_of(address) in shut_sites(ctx):
+                raise KeystoneError(f"{host_of(address)} let nobody in a moment ago",
+                                    fix="go on with other pages, and say that this one could not be read")
             count_page(ctx, work.config.pages)
-            computer = await work.computer(ctx)
-            found = await computer.ask("open", url=address)
+            desk = await work.desk(ctx)
+            found = await desk.ask("open", url=address)
         except KeystoneError as exc:
             ctx.emit("computer.not_opened", site=host_of(address), why=exc.message)
             return _told(exc, "Not opened")
@@ -222,7 +247,7 @@ def _reading(work: _Work) -> list[BaseTool]:
         """Read the page the browser shows now."""
         ctx = current(runtime)
         try:
-            return work.page(ctx, await (await work.computer(ctx)).ask("look"), "browser_look")
+            return work.page(ctx, await (await work.desk(ctx)).ask("look"), "browser_look")
         except KeystoneError as exc:
             return _told(exc)
 
@@ -236,20 +261,20 @@ def _acting(work: _Work) -> list[BaseTool]:
         know. Passwords and codes are never yours to type: use browser_ask_secret for them."""
         ctx = current(runtime)
         try:
-            computer = await work.computer(ctx)
+            desk = await work.desk(ctx)
             planned = [s.model_dump(exclude_none=True) for s in steps]
-            there = await computer.ask("where", steps=planned)
+            there = await desk.ask("where", steps=planned)
             if (url := there["url"]) is None:
                 return refused("No page is open yet: browser_open one first.")
             site = host_of(url)
-            work.open_to_us(url)
-            if ctx.alone and acts(computer, planned, work.config.always_ask):
+            work.open_to_us(ctx, url)
+            if ctx.alone and acts(desk, planned, work.config.always_ask):
                 return refused("Nobody is there in this run, so nothing is typed or pressed. To read what a link leads "
                                "to, open its address. Say what is left to do.")
-            if (ask := question(computer, planned, url, ctx.thread_id, work.config, ctx.display)) is not None:
-                work.allowed(ctx, computer, ask[0], site=site if ask[1] else None)
-            captcha = bool(there.get("captcha")) and work.captcha(ctx, computer, site, may_ask=ask is None)
-            found = await computer.ask("act", steps=planned, site=site or None, captcha=captcha)
+            if (ask := question(desk, planned, url, ctx.thread_id, work.rules(ctx), ctx.display)) is not None:
+                work.allowed(ctx, desk.computer, ask[0], site=site if ask[1] else None)
+            captcha = bool(there.get("captcha")) and work.captcha(ctx, desk.computer, site, may_ask=ask is None)
+            found = await desk.ask("act", steps=planned, site=site or None, captcha=captcha)
         except KeystoneError as exc:
             return _told(exc)
         ctx.emit("computer.used", part="browser", did=f"{found['done']} steps on {site}")
@@ -262,17 +287,17 @@ def _acting(work: _Work) -> list[BaseTool]:
         it. `ref`: the field; `what`: what it is, in a few words."""
         ctx = current(runtime)
         try:
-            computer = await work.computer(ctx)
+            desk = await work.desk(ctx)
             if not work.can_ask:
                 return refused("Nobody can be asked here. Say what is left for the person to do.")
-            url = (await computer.ask("where"))["url"]
+            url = (await desk.ask("where"))["url"]
             site = host_of(url or "")
             no = ctx.display.say(NO_SAID)
             payload = asked(ctx, ctx.display.say(SECRET, site=site, what=what), [ctx.display.say(ENTERED), no])
             payload["secret"] = {"ref": ref, "site": site}
             if wait_for(for_themselves(payload)).strip().casefold() == no.casefold():
                 return refused("The person did not enter it. Go on without, or say what is left to do.")
-            return work.page(ctx, await computer.ask("look"), "browser_look")
+            return work.page(ctx, await desk.ask("look"), "browser_look")
         except KeystoneError as exc:
             return _told(exc)
 
@@ -367,7 +392,9 @@ def screen_tools(work: _Work) -> list[BaseTool]:
         """See the whole screen of your computer as a picture. For web pages the browser tools are quicker and surer."""
         ctx = current(runtime)
         try:
-            return work.screen(ctx, await (await work.computer(ctx)).ask("screen"))
+            desk = await work.desk(ctx)
+            work.left_alone(ctx, (await desk.ask("where", screen=True))["url"] or "")
+            return work.screen(ctx, await desk.ask("screen"))
         except KeystoneError as exc:
             return _told(exc)
 
@@ -376,18 +403,18 @@ def screen_tools(work: _Work) -> list[BaseTool]:
         can't work. Places are thousandths: x 500, y 500 is the middle."""
         ctx = current(runtime)
         try:
-            computer = await work.computer(ctx)
+            desk = await work.desk(ctx)
             chat, placed = (ctx.thread_id or "", SCREEN), [pixels(s) for s in steps]
-            there = await computer.ask("where", steps=placed, screen=True)
-            work.open_to_us(there["url"] or "")
+            there = await desk.ask("where", steps=placed, screen=True)
+            work.open_to_us(ctx, there["url"] or "")
             asks = False
-            if work.config.confirm != "never" and chat not in computer.allowed and any(
+            if work.config.confirm != "never" and chat not in desk.computer.allowed and any(
                     s.do not in ("move", "scroll", "wait") for s in steps):
-                work.allowed(ctx, computer, ctx.display.say(MAY_USE_SCREEN), site=SCREEN)
+                work.allowed(ctx, desk.computer, ctx.display.say(MAY_USE_SCREEN), site=SCREEN)
                 asks = True
             captcha = bool(there.get("captcha")) and work.captcha(
-                ctx, computer, host_of(there["url"] or ""), may_ask=not asks)
-            found = await computer.ask("point", steps=placed, captcha=captcha)
+                ctx, desk.computer, host_of(there["url"] or ""), may_ask=not asks)
+            found = await desk.ask("point", steps=placed, captcha=captcha)
         except KeystoneError as exc:
             return _told(exc)
         ctx.emit("computer.used", part="screen", did=", ".join(s.do for s in steps)[:120])
@@ -409,12 +436,13 @@ def hand_over_tool(work: _Work) -> BaseTool:
             return refused("Nobody signs in here. Use a page that is open to all, or say what can't be reached.")
         try:
             computer = await work.computers.ready(ctx.principal, ctx.thread_id)
-            url = (await computer.ask("where", for_person=True))["url"]
+            desk = computer.desk(ctx.thread_id)
+            url = (await desk.ask("where", for_person=True))["url"]
             site, without = host_of(url or ""), ctx.display.say(WITHOUT)
             if site and computer.walls.get((ctx.thread_id, site), 0) >= ASKED_ENOUGH:
                 return refused(f"The person was asked {ASKED_ENOUGH} times for {site} already. Go on without it, and "
                                "say what couldn't be reached.")
-            await computer.give("person")
+            await computer.give("person", ctx.thread_id)
             payload = asked(ctx, ctx.display.say(YOURS, why=why.strip()), [ctx.display.say(DONE), without])
             payload["computer"] = "person"
             payload["wall"] = {"wants": wants, "url": url, "site": site}

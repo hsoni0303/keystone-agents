@@ -18,6 +18,8 @@ class OwnAgent(Owned):
     name: str
     does: str
     """In one sentence, what it is for."""
+    label: str = ""
+    """Its trade in a word or two, for a list of them."""
     instructions: str = ""
     """How it works, in its person's words."""
     tools: list[str] = Field(default_factory=list)
@@ -26,6 +28,8 @@ class OwnAgent(Owned):
     """How deep it works where nobody says."""
     look: str = ""
     """How the person's app shows it: whatever the app makes of it."""
+    members: list[str] = Field(default_factory=list)
+    """It is a group chat of these others."""
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 

@@ -123,7 +123,7 @@ What every agent has.
 | `knowledge` | list of text |  | collections it may search |
 | `research` | settings |  | the tool `research`: code searches and reads for many questions at once, over several rounds, and brings back statements with the passages they stand in; `true` or with settings (default: none) |
 | `research.web` | true · false | `true` | searches the web and reads pages, with what `web:` sets up |
-| `research.watched` | true · false | `false` | the pages are opened in the browser of the person's computer (`computer:`), one after the other, where the person can watch; at a check for persons they are asked to get through it, for three minutes at most |
+| `research.watched` | true · false · `needed` | `false` | the pages are opened in the browser of the person's computer (`computer:`), one after the other, where the person can watch; at a check for persons they are asked to get through it, for three minutes at most. `needed`: only those that a plain reader is refused, or that show it no text |
 | `research.knowledge` | list of text |  | collections of documents that are searched too |
 | `research.member` | text |  | a member that looks into each question as well, with tools of its own: for a database, or a service |
 | `research.ask` | `plan` · `never` | `plan` | `plan`: the person sees the questions first and may change them; where nobody can be asked it goes ahead |
@@ -195,7 +195,7 @@ What a `kind: orchestrator` agent has besides.
 | `router.model` | text |  | the model that picks the member (default: the agent's own) |
 | `answer` | settings |  | what it answers and how that is checked |
 | `answer.schema` | any | `keystone.Answer` | the answer's model: `keystone.Answer`, your own as pkg.mod:Class, or `text` for plain text |
-| `answer.parts` | list of `points` · `sections` · `key_figures` · `tables` · `next_steps` · `scope` |  | what an answer may hold besides its summary; `[]` for the summary alone. What the reader has to know, the caveats and what was not covered, always stays (default: every part) |
+| `answer.parts` | list of `points` · `sections` · `key_figures` · `compared` · `tables` · `next_steps` · `scope` | `["compared", "tables"]` | what an answer may hold besides its summary; `[]` for the summary alone, `null` for every part. What the reader has to know, the caveats and what was not covered, always stays |
 | `answer.checks` | map | `{"references": "send_back", "figures": "send_back", "names": "send_back", "counts": "send_back", "caveats": "send_back", "claims": "send_back", "comparisons": "send_back", "addresses": "send_back", "reconcile": "send_back", "rescoped": "send_back", "done": "send_back", "dates": "log", "plan": "send_back", "length": "log"}` | each check's mode: `send_back`, `log` or `off`; a list means those checks send back |
 | `answer.attempts` | whole number | `2` | how often an answer is sent back before it goes out with what is wrong written under it |
 | `answer.refused` | `mark` · `leave_out` | `mark` | what becomes of what is still refused after that: `mark` writes under the answer what is not certain, `leave_out` takes those sentences out, and the answer says how many went |
@@ -597,8 +597,27 @@ How agents learn from their mistakes: `keystone improve`.
 | Setting | Takes | Default | Meaning |
 |---|---|---|---|
 | `entry` | text |  | the agent of the project that stands for all that people make: theirs have some of its tools and all of its checks (default: the first entry agent) |
+| `make` | `allow` · `ask` · `never` | `ask` | agents with the tool `make_agent`: `ask`: the person sees the new agent and says yes; `allow`: it is made at once, also when the agent finds by itself that a job deserves one, unless it works at set times and `standing.from_chat` asks for those; `never`: only people make agents |
+| `messages` | whole number | `12` | with the tool `message_agent`: how many messages one question, or one run of a job, may lead to among the agents, answers aside. 0: they don't write to each other |
 | `most` | whole number | `10` | agents a person may make |
 | `instructions_chars` | whole number | `4000` | how long the instructions of one may be |
+| `ready` | list of settings |  | agents that people can start from |
+| `ready[].name` | text | required |  |
+| `ready[].does` | text | required | what it is for, in a sentence |
+| `ready[].label` | text |  | its trade in a word or two, for a list of them |
+| `ready[].instructions` | text |  | how it goes about its work |
+| `ready[].tools` | list of text |  | which of the entry agent's tools it has |
+| `ready[].depth` | text |  | a step of `depth:` |
+| `ready[].look` | text |  | how your app draws it |
+| `ready[].when` | settings |  | when it works by itself, as `{every: day, at: "08:00"}`; without a time zone in the person's own |
+| `ready[].when.every` | `day` · `workday` · `week` · `month` · `minutes` | required | `day`, `workday` (every day but the weekend), `week`, `month`, or `minutes` |
+| `ready[].when.at` | any | `["08:00:00"]` | the times of the day, as 08:00 |
+| `ready[].when.on` | any | `[]` | the days of a week |
+| `ready[].when.day` | whole number · `last` |  | the day of a month, or `last`; a month without that day has it on its last |
+| `ready[].when.minutes` | whole number |  | how many, for `minutes` |
+| `ready[].when.timezone` | text | `UTC` |  |
+| `ready[].goal` | text |  | with `when`: what it does each time (default: what `does` says) |
+| `ready[].tell` | `changes` · `always` | `changes` | with `when`: whether it tells only what is new, or something each time |
 | `team` | true · false | `false` | a person can do without agents of the project's team, and have them back: `DELETE` and `PUT /team/{id}` |
 | `dir` | text | `var/own-agents` | folder for the files given to them, relative to the project |
 | `max_files` | whole number | `50` | files that one may have; how large they may be is said under `files` |
@@ -683,7 +702,7 @@ How agents learn from their mistakes: `keystone improve`.
 | `docker` | settings |  | how the container is run |
 | `docker.binary` | text | `docker` | `docker`, or `podman` |
 | `docker.runtime` | text |  | `runsc` (gVisor) puts a second kernel between the code and the host: use it when people outside your team can reach the agent |
-| `docker.image` | text | `keystone-computer:1` | made by `keystone computer build`, or your own made from it |
+| `docker.image` | text | `keystone-computer:2` | made by `keystone computer build`, or your own made from it |
 | `docker.cpus` | number | `2` | processor cores |
 | `docker.memory_mb` | whole number | `4096` | memory; a browser needs one or two thousand |
 | `docker.processes` | whole number | `1024` | processes and threads |
@@ -710,6 +729,7 @@ How agents learn from their mistakes: `keystone improve`.
 | `confirm` | `site` · `never` | `site` | `site`: the person is asked once per chat for each site before an agent types or clicks there |
 | `always_ask` | list of text | `["buy", "pay", "order", "purchase", "checkout", "subscribe", "book", "send", "submit", "post", "publish", "delete", "remove", "confirm", "sign", "transfer"]` | words in the name of a button or link that wait for the person's yes each time, on every site; add those of the languages your people use |
 | `captchas` | `person` · `ask` · `agent` | `person` | what asks for a human on a page: `person` does it, with the computer handed over; `ask`: the agent may try once the person says so; `agent`: it tries by itself, and hands over when it doesn't get through. Some sites forbid that and close accounts for it |
+| `own_choices` | true · false | `false` | each person sets for their own agents who deals with captchas, on which more sites they may type and click without asking, and which sites they leave alone. It needs `preferences:`; `captchas` here is then what counts until they choose |
 | `signs_in` | `form` · `person` · `never` | `form` | how a person gives a password or a code: `form`: they type it into your app, and it goes past the agent into the page; `person`: they take the computer in hand and type it into the page itself; `never`: what needs a sign-in is left alone, and nobody is asked for one |
 | `pages` | whole number | `40` | addresses one question may open |
 | `page_chars` | whole number | `16000` | of a page, what an agent sees at once |
@@ -972,6 +992,16 @@ By name. What is different for the agent that is asked and for its whole team.
 | Setting | Takes | Default | Meaning |
 |---|---|---|---|
 | `agents` | list of text |  | the agents that may work by themselves (default: the entry agents). An agent with a graph of its own or one elsewhere in its team can't be kept from acting, so it must be named here |
+| `from_chat` | `allow` · `ask` · `never` | `ask` | what a person asks for in a chat (`propose_standing_agent`): `ask`: it waits for their yes; `allow`: it runs at once, and only what the agent thought of itself waits; `never`: agents set nothing up |
+| `looks_around` | settings |  | the agent with `role: assistant` looks by itself for what its person should know: at their first visit, and then at these times. It tells only what is worth it, and changes nothing (default: it waits to be asked) |
+| `looks_around.when` | settings |  | how often, as `{every: workday, at: "08:00"}`; in the person's own time zone where it is known |
+| `looks_around.when.every` | `day` · `workday` · `week` · `month` · `minutes` | required | `day`, `workday` (every day but the weekend), `week`, `month`, or `minutes` |
+| `looks_around.when.at` | any | `["08:00:00"]` | the times of the day, as 08:00 |
+| `looks_around.when.on` | any | `[]` | the days of a week |
+| `looks_around.when.day` | whole number · `last` |  | the day of a month, or `last`; a month without that day has it on its last |
+| `looks_around.when.minutes` | whole number |  | how many, for `minutes` |
+| `looks_around.when.timezone` | text | `UTC` |  |
+| `looks_around.goal` | text |  | what it looks for (default: the one thing they may have missed) |
 | `max_per_person` | whole number | `20` | standing agents a person may have |
 | `max_running` | whole number | `4` | runs at once, over all servers |
 | `min_minutes` | whole number | `15` | the shortest time between two looks |
@@ -1025,7 +1055,7 @@ By name. What is different for the agent that is asked and for its whole team.
 | `tts.voices` | text · list of text |  | the voices people may choose from: names the server knows, or for `qwen` a folder that holds one for each |
 | `tts.voice` | text · map |  | the voice when none is asked for, or one for each language: `{en: ada, fr: claire}` (default: the first) |
 | `tts.sample_rate` | whole number | `24000` | samples a second in what the server sends |
-| `languages` | list of text |  | languages people speak here, as codes: `[en, de]` (default: any the model knows) |
+| `languages` | list of text | `["en"]` | languages people speak here, as codes: `[en, de]`. Only these are heard and spoken. `[]`: any the model knows, which it then guesses from a word or two |
 | `terms` | list of text |  | names and words the model should expect to hear, beside those of the pack's glossary |
 | `answers` | settings |  | how a spoken question is answered |
 | `answers.in_parts` | true · false | `true` | in a call, each sentence is said as soon as it is written and checked, while the next is written; should the whole answer turn out otherwise, the call says that it corrects itself (false: once all of it is there) |
@@ -1091,10 +1121,12 @@ By name. What is different for the agent that is asked and for its whole team.
 | `fetch.user_agent` | text | `keystone-agents` | the name the reader gives itself, and is meant by in a robots.txt: my-library/1.0 (+https://…) |
 | `fetch.agreed_sites` | list of text |  | domains (and their subdomains) that agreed to be read, whatever their robots.txt says |
 | `fetch.max_pages` | whole number | `20` | pages one question may read, over all its agents |
+| `fetch.in_browser` | true · false | `true` | a page that refuses a plain reader, doesn't answer it or shows it next to nothing is opened in the browser of the person's computer, where the project has computers |
 | `fetch.allow_networks` | list of text |  | private networks that may be read, as CIDR (an intranet); all others are refused |
 | `fetch.max_bytes` | whole number | `3000000` | size of one page |
 | `fetch.max_pdf_bytes` | whole number | `30000000` | size of one PDF, read in a process of its own |
 | `fetch.timeout` | number | `20` | seconds for the whole page, redirects included |
+| `fetch.pause` | number | `1` | seconds between two pages of one site: several at once look like an attack, and get everybody here shut out |
 | `fetch.show_chars` | whole number | `12000` | text shown at once; the rest stays held |
 
 ## environment

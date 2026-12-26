@@ -14,6 +14,7 @@ from keystone.core.principal import Principal, kept_person, thread_key
 from keystone.core.state import BY_AGENT
 from keystone.server.agui import KeystoneAGUIAgent, asked_by_agent
 from keystone.server.auth import AuthProvider, person_again
+from keystone.server.messages import Messages, without_messages
 from keystone.server.queue import Queued
 from keystone.server.run import Run
 from keystone.server.runs import RunRegistry
@@ -48,17 +49,23 @@ class Starts:
         self.answers: Callable[[Principal, RunAgentInput], Awaitable[RunAgentInput]] | None = None
         """Told of each request before it starts: an answer to a standing agent goes on as its run."""
 
+        self.messages: Messages | None = None
+        """What agents write to each other, where a person can make some."""
+
     async def _agent(self, name: str, principal: Principal) -> KeystoneAGUIAgent:
         await self.keystone.prepare()
         return KeystoneAGUIAgent(keystone=self.keystone, agent=name, principal=principal,
                                  description=self.keystone.agent(name).description,
                                  interrupt_outcome=self.interrupt_outcome)
 
-    async def asked(self, name: str, principal: Principal, asked: RunAgentInput, *, limited: bool = True) -> Run:
-        """`limited`: refused when the person has as many going as they may; else it only counts for the others."""
-        if limited:
-            asked = asked.model_copy(update={"forwarded_props": from_client(asked.forwarded_props)})
+    async def asked(self, name: str, principal: Principal, asked: RunAgentInput, *, limited: bool = True,
+                    ours: bool = False) -> Run:
+        """`limited`: refused when the person has as many going as they may; else it only counts for the others.
+        `ours`: this server wrote the request."""
+        if limited and not ours:
+            asked = asked.model_copy(update={"forwarded_props": without_messages(from_client(asked.forwarded_props))})
         asked = await self.answers(principal, asked) if self.answers is not None else asked
+        asked = await self.messages.along(principal, asked) if self.messages is not None else asked
         chat = await self.chats.open(name, principal, asked)
         agent = await self._agent(name, principal)
         agent.incognito = chat.incognito
@@ -76,7 +83,7 @@ class Starts:
             UserMessage(id=item.instead, role="user", content=item.text) if item.instead else
             own_question(item.id, item.text, BY_AGENT if item.by_agent else None),
             props=({"incognito": True} if item.incognito else {}) | ({"depth": item.depth} if item.depth else {})
-            | ({HANDED_ON: True} if item.instead else {})))
+            | ({HANDED_ON: True} if item.instead else {}) | item.props), ours=True)
 
     async def again(self, record: RunRecord, before: list[BaseEvent]) -> Run | None:
         """Go on with a run after these events; None when its person must sign in first."""

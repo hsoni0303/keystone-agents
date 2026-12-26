@@ -52,11 +52,15 @@ def left(spec: AgentSpec, messages: Sequence[BaseMessage]) -> frozenset[str] | N
     return ALLOWED | set(spec.research.then or ())
 
 
+def findings_at(messages: Sequence[BaseMessage]) -> int | None:
+    """Where the findings of this question's research stand, if it had one."""
+    return next((i for i in range(len(messages) - 1, question_at(messages), -1)
+                 if isinstance(m := messages[i], ToolMessage) and m.name == RESEARCH and not was_refused(m)), None)
+
+
 def _since(spec: AgentSpec, messages: Sequence[BaseMessage]) -> Sequence[BaseMessage] | None:
     """What came after the findings of this question's research, where its end is bounded."""
     if spec.research is None or spec.research.then is None:
         return None
-    asked = question_at(messages)
-    ended = next((i for i in range(len(messages) - 1, asked, -1) if isinstance(m := messages[i], ToolMessage)
-                  and m.name == RESEARCH and not was_refused(m)), None)
+    ended = findings_at(messages)
     return None if ended is None else messages[ended + 1:]

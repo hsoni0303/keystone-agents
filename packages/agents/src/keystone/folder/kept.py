@@ -36,9 +36,14 @@ class Kept(BaseModel):
     as_of: datetime | None = Field(default=None, description="data: the time they are from")
     at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     thread: str | None = None
+    shared: bool = Field(default=False, description="a text that the person and their agents both write on")
     from_code: bool = False
     from_outside: bool = False
     sha256: str
+
+    def last_by(self, agent: str | None, thread: str | None) -> bool:
+        """Whether this agent wrote it last, in this chat: then it knows what stands there."""
+        return self.by is not None and (self.by, self.thread) == (agent, thread)
 
 
 def tidy(path: str) -> str:

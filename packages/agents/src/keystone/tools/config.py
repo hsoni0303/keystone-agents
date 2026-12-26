@@ -73,11 +73,16 @@ class FetchConfig(Strict):
     agreed_sites: list[str] = Field(default_factory=list, description="domains (and their subdomains) that agreed to "
                                                                        "be read, whatever their robots.txt says")
     max_pages: int = Field(default=20, ge=1, description="pages one question may read, over all its agents")
+    in_browser: bool = Field(default=True, description=(
+        "a page that refuses a plain reader, doesn't answer it or shows it next to nothing is opened in the browser of "
+        "the person's computer, where the project has computers"))
     allow_networks: list[str] = Field(default_factory=list, description="private networks that may be read, as CIDR "
                                                                          "(an intranet); all others are refused")
     max_bytes: int = Field(default=3_000_000, gt=0, description="size of one page")
     max_pdf_bytes: int = Field(default=30_000_000, gt=0, description="size of one PDF, read in a process of its own")
     timeout: float = Field(default=20.0, gt=0, description="seconds for the whole page, redirects included")
+    pause: float = Field(default=1.0, ge=0, description="seconds between two pages of one site: several at once look "
+                                                        "like an attack, and get everybody here shut out")
     show_chars: int = Field(default=12_000, gt=0, description="text shown at once; the rest stays held")
 
 

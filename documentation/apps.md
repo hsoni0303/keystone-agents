@@ -52,7 +52,7 @@ The writer names the held lists and figures it needs (`branches` is `{q1.rows}`)
 | `label("branches.fines")` | what the column is called |
 | `bars(rows, "branches.branch", "branches.fines")` | a bar for each row, drawn by keystone, so its length is always right |
 
-**A figure typed into the page is refused.** That is not guessed from the code. The page is opened three times: with its own data and with two altered copies, in which every figure is another one. A number that stays the same each time did not come from the data. Years, a row's number, 0 and 1 are let through. In a long column of worked-out shares a few are the same by chance, so there a number counts as typed only when at least half of its column stays. Without a browser only the page's texts are checked, not what its script writes.
+**A figure typed into the page is refused.** That is not guessed from the code. The page is opened three times: with its own data and with two altered copies, in which every figure is another one. A number that stays the same each time did not come from the data. Years, a row's number, 0 and 1 are let through, and so is a count up to the number of boxes the page has to tick. In a long column of worked-out shares a few are the same by chance, so there a number counts as typed only when at least half of its column stays. Without a browser only the page's texts are checked, not what its script writes.
 
 **A list its source cut short is refused**, for a page that adds up would look as if it had everything.
 

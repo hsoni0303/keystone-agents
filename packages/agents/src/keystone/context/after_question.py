@@ -11,7 +11,7 @@ from langchain.agents.middleware import AgentState, ModelRequest
 from langchain_core.messages import AnyMessage, HumanMessage
 
 from keystone.context.glossary import GlossarySearch, describe
-from keystone.core.clock import today
+from keystone.core.clock import now, own_zone, today
 from keystone.core.middleware import RequestMiddleware
 from keystone.core.run import RunContext, current
 from keystone.core.state import AFTER_QUESTION, CARRIED, REMINDER_NAME, question_at, read
@@ -33,8 +33,12 @@ def glossary_provider(index: GlossarySearch, top_k: int) -> Provider:
 
 
 def the_day(ctx: RunContext, question: str, state: dict[str, Any]) -> str | None:
-    """Said with each question, not in the system prompt: agents are built once and outlive the day."""
-    return f"Today is {today(ctx):%A, %d %B %Y}."
+    """The day, and the time on the person's own clock. Said with each question, not in the system prompt: agents are
+    built once and outlive the day."""
+    day, theirs = today(ctx), now(ctx)
+    other = "" if theirs.date() == day else f" on {theirs:%A, %d %B}"
+    return (f"Today is {day:%A, %d %B %Y}. When this was asked it was {theirs:%H:%M}{other} for the person, in the "
+            f"time zone {own_zone(ctx).key} (UTC{theirs:%:z}).")
 
 
 def earlier_questions(ctx: RunContext, question: str, state: dict[str, Any]) -> str | None:

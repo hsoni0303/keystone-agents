@@ -5,7 +5,15 @@ from __future__ import annotations
 from pydantic import Field
 
 from keystone.core.plugins import ImplSpec
+from keystone.core.ruling import May
+from keystone.core.standing.schedule import Schedule
 from keystone.core.strict import Strict
+
+
+class LooksAround(Strict):
+    when: Schedule = Field(default_factory=lambda: Schedule(every="workday"), description=(
+        "how often, as `{every: workday, at: \"08:00\"}`; in the person's own time zone where it is known"))
+    goal: str = Field(default="", description="what it looks for (default: the one thing they may have missed)")
 
 
 class StandingConfig(Strict):
@@ -13,6 +21,12 @@ class StandingConfig(Strict):
     agents: list[str] | None = Field(default=None, description=(
         "the agents that may work by themselves (default: the entry agents). An agent with a graph of its own or one "
         "elsewhere in its team can't be kept from acting, so it must be named here"))
+    from_chat: May = Field(default="ask", description=(
+        "what a person asks for in a chat (`propose_standing_agent`): `ask`: it waits for their yes; `allow`: it runs "
+        "at once, and only what the agent thought of itself waits; `never`: agents set nothing up"))
+    looks_around: LooksAround | None = Field(default=None, description=(
+        "the agent with `role: assistant` looks by itself for what its person should know: at their first visit, and "
+        "then at these times. It tells only what is worth it, and changes nothing (default: it waits to be asked)"))
     max_per_person: int = Field(default=20, gt=0, description="standing agents a person may have")
     max_running: int = Field(default=4, gt=0, description="runs at once, over all servers")
     min_minutes: int = Field(default=15, gt=0, description="the shortest time between two looks")

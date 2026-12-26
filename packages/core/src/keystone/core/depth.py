@@ -15,6 +15,9 @@ from keystone.core.specs import AgentSpec
 from keystone.core.strict import Strict
 
 NORMAL: Final = "normal"
+RESEARCH: Final = "research"
+"""The step for deep research. It is there wherever an agent has `research:`, in keystone's words unless the project has
+its own."""
 DEPTH: Final = "depth"
 """The service that names the step the running question is worked on at; None: the agents as they are."""
 
@@ -41,6 +44,10 @@ class DepthStep(Strict):
 
 
 DepthSection = dict[str, DepthStep]
+BY_RESEARCH = DepthStep(words=(
+    "The person asks for deep research. Whoever has the tool `research` calls it first, before any other look-up, with "
+    "all there is to find out, and writes the answer from its evidence: what sources say, where they disagree, and "
+    "what was not found, with a link to each source."))
 
 
 def depth_named(steps: DepthSection, name: str | None) -> str | None:

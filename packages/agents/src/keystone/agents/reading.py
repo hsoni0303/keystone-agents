@@ -10,6 +10,7 @@ import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from math import ceil
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -37,6 +38,8 @@ FIRST_ROUND = 2 / 3
 """The share of the pages that the first round may open: what it leaves open needs some too."""
 ROOM = 12_000
 """Characters of sources a model reads in one call."""
+NOTED_WITHIN_S = 240.0
+"""The most one such call may take. Its sources are then told of as not read."""
 ONLY_SHOWN = "only the lines a search service showed of it"
 """What stands beside a page nobody could open."""
 UNREAD = "{count} sources were found, but the model that reads them failed: whether they say it is not known"
@@ -89,7 +92,7 @@ class Reading:
     knowledge: Knowledge | None = None
     collections: Sequence[str] = ()
     web: bool = True
-    watched: bool = False
+    watched: bool | Literal["needed"] = False
     _opened: set[str] = field(default_factory=set)
     _seen: dict[str, str] = field(default_factory=dict)
     """Every text read so far, by its address or place."""
@@ -117,7 +120,9 @@ class Reading:
             found.missing += [(one.question, "no web search is set up") for one in due]
             return []
         plain: PageReader = self.ctx.service("page_reader") or PageReader()
-        reader = Watched(self.ctx, plain) if self.watched else plain
+        if isinstance(plain, Watched):
+            plain = plain.plain
+        reader = Watched(self.ctx, plain, needed=self.watched == "needed") if self.watched else plain
         few, unread = asyncio.Semaphore(AT_ONCE), list[str]()
 
         async def look(one: Due, query: str) -> list[SearchHit]:
@@ -222,7 +227,10 @@ class Reading:
         said = (f"The research: {self.title}\nIts questions:\n{questions}\n\n"
                 f"The sources:\n{fence(chr(10).join(lines).strip(), 'sources')}")
         try:
-            got = await reply(self.models, self.model, TASK, said, Notes, person=self.ctx.principal.user_id)
+            async with asyncio.timeout(NOTED_WITHIN_S):  # a reply that never ends would hold up all the others
+                # copying words out needs no long thinking: each is compared with the page afterwards
+                got = await reply(self.models, self.model, TASK, said, Notes, person=self.ctx.principal.user_id,
+                                  effort="low")
         except Exception:
             log.warning("sources of a research could not be read", exc_info=True)
             found.missing += [(one.question, UNREAD.format(count=len({t.source for t in texts}))) for one in due]

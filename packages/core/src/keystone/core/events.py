@@ -50,6 +50,7 @@ EVENT_TYPES: dict[str, str] = {
     "research.read": "a page was read for it (url, title, result_id)",
     "research.not_read": "a page could not be read (url, title, why, shown: whether the lines of the search count)",
     "research.wants_person": "a page wants a person: they may take the computer, or say no (url, site, wants, seconds)",
+    "research.person_over": "what a page wanted of a person is over (site, through: whether they got through)",
     "research.time_up": "its time was up before it was done (title, seconds)",
     "research.not_looked": "what is still open could not be judged (error)",
     "research.ended": "a research ended (title, result: the evidence, evidence: findings, doubted, asked)",

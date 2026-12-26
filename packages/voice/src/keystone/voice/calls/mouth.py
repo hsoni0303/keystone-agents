@@ -93,7 +93,7 @@ class Mouth:
         self.quiet_since = time.monotonic()
         self.asked_at = self.quiet_since
         """When the person was last done speaking."""
-        self.echo = Echo()
+        self.echo = Echo(voice.tts.rate)
         self._queue: deque[Saying] = deque()
         self._more, self._may = asyncio.Event(), asyncio.Event()
         self._may.set()

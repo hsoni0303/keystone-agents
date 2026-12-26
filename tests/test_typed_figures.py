@@ -85,3 +85,21 @@ def test_rising_is_every_step(run: tuple[int, ...], rises: bool) -> None:
     ends = ["{p1.rows[0].n}", f"{{p1.rows[{len(run) - 1}].n}}"]
     said = claim([{"n": n} for n in run], relation="rising", figures=ends)
     assert (said is None) is rises
+
+
+def read_page() -> RunContext:
+    ctx = RunContext()
+    hold(ctx, {"url": "https://rail.example/bags", "title": "Bags", "passages": [
+        {"text": "Take 2 bags up to 75 cm. Tickets start at €45."}]}, kind="web", source="fetch_page", outside=True)
+    return ctx
+
+
+@pytest.mark.parametrize(("verdict", "stands"), [
+    ("The train is better: it takes two large bags.", True), ("The train is better, from 45 euros.", True),
+    ("The train is better: it takes three large bags.", False), ("The train is better, from 54 euros.", False),
+    ("The train is better: it has two bars.", False)])
+def test_what_a_source_says_further_down_may_be_said_in_the_verdict(verdict: str, stands: bool) -> None:
+    ctx = read_page()
+    text = f"{verdict}\n\nBags and fares are as the railway says ({{w1.url}})."
+    assert verify(Answer(summary=text), CheckContext(ctx.results, display=ctx.display),
+                  {"figures": "send_back"}).accepted is stands

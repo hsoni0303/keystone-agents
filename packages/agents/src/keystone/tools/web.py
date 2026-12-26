@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -21,17 +22,21 @@ from keystone.core.check import tool_not_installed, using
 from keystone.core.errors import KeystoneError, Problem
 from keystone.core.fencing import fence
 from keystone.core.holding import hold, refused
-from keystone.core.run import current
+from keystone.core.run import RunContext, current
 from keystone.core.specs import AgentSpec
-from keystone.core.tooling import Runtime, messages_of, own_tool
+from keystone.core.tooling import Runtime, ToolMeta, messages_of, own_tool, with_meta
+from keystone.core.units import normalize_unit
 from keystone.documents.showing import Source, hold_tables, hold_text
 from keystone.tools.config import MOST_RESULTS
 from keystone.tools.meta import register_tool
 from keystone.tools.pages import PageReader
 from keystone.tools.search import Recency, SearchFailedError, SearchQuery, WebSearch
+from keystone.verify.numbers import TypedFigure, in_digits
 
-WEB_TOOLS = frozenset({"web_search", "fetch_page"})
+WEB_TOOLS = frozenset({"web_search", "fetch_page", "page_figure"})
 """Tools the `web` feature switch takes away."""
+NEAR = 120
+"""Characters behind the words of `page_figure` in which its figure must stand."""
 
 
 @register_tool("web_search")
@@ -52,7 +57,7 @@ def web_search_tool(max_results: int | None = None) -> BaseTool:
         try:
             provider, hits, failures = await search.search(question)
         except SearchFailedError as exc:
-            return refused(f"Web search failed: {exc.message}. Say so; don't answer from memory as if searched.")
+            return refused(f"Web search failed: {exc.message}. {_otherwise(ctx)}")
         notes = [f"{f} (fell back)" for f in failures]
         if provider == "searxng" and recency == "week":
             notes.append("SearXNG has no week range: results are from the last month")
@@ -60,7 +65,8 @@ def web_search_tool(max_results: int | None = None) -> BaseTool:
                       kind="web", source=f"web_search:{provider}", args=question.model_dump(exclude_none=True),
                       caveats=notes, fresh_at=dt.datetime.now(dt.UTC))
         if not hits:
-            return f"{result.id}: no results for '{query}' ({provider}).", {"result_ids": [result.id]}
+            return (f"{result.id}: no results for '{query}' ({provider}). Try other words. {_otherwise(ctx)}",
+                    {"result_ids": [result.id]})
         lines = [json.dumps({"ref": f"{result.id}.results[{i}]", **h.model_dump(exclude_none=True)},
                             ensure_ascii=False) for i, h in enumerate(hits)]
         head = (f"{result.id}: {len(hits)} results for '{query}' from {provider}. Cite a source as "
@@ -69,6 +75,15 @@ def web_search_tool(max_results: int | None = None) -> BaseTool:
         return f"{head}\n{fence(chr(10).join(lines), provider, 'web results')}{tail}", {"result_ids": [result.id]}
 
     return own_tool(web_search, holds=True)
+
+
+def _otherwise(ctx: RunContext) -> str:
+    """What is left to do when a search brings nothing."""
+    reader: PageReader | None = ctx.service("page_reader")
+    if reader is not None and reader.opens_browser and ctx.features.browser:
+        return ("Then look it up in the browser, on a search engine or on the site that has it: yourself, or by "
+                "whoever of your team uses websites. Don't answer from memory as if searched.")
+    return "Say so; don't answer from memory as if searched."
 
 
 @register_tool("fetch_page")
@@ -94,6 +109,50 @@ def fetch_page_tool() -> BaseTool:
                          page.held(), page.lines())
 
     return own_tool(fetch_page, holds=True)
+
+
+@register_tool("page_figure")
+def page_figure_tool() -> BaseTool:
+    async def page_figure(url: str, what: str, after: str, runtime: Runtime) -> tuple[str, dict[str, Any]]:
+        """Read one figure off a web page: a price, a rate, a count. Code finds it by the words that stand right before
+        it on the page, so it can be read again later without you: use it for a figure that is to be watched. Read the
+        page first (fetch_page), then give `after` as the page writes it: a few words that stand there every day and
+        hold no figure. `what`: what the figure is, in a few words. The address as for fetch_page."""
+        ctx = current(runtime)
+        reader: PageReader = ctx.service("page_reader") or PageReader()
+        try:
+            address = GivenAddresses(ctx, messages_of(runtime), reader.config.sites).found(url)
+            count_page(ctx, reader.config.max_pages)
+            page = await reader.read(address)
+            found, line = figure_after(after, " ".join(" ".join(page.lines()).split()), ctx)
+        except KeystoneError as exc:
+            return refused(f"Can't read that figure: {exc.advice}")
+        result = hold(ctx, {"value": found.value, "on_page": line, "url": address}, kind="tool", source="page_figure",
+                      args={"url": address, "what": what, "after": after},
+                      units={"value": unit} if (unit := _unit(found)) else {}, meanings={"value": what}, lists={},
+                      outside=True, fresh_at=dt.datetime.now(dt.UTC))
+        return (f"{result.id}: cite it as {{{result.id}.value}}; to watch it, name {{{result.id}.value}}.\n"
+                f"{fence(line, 'page_figure', 'page')}"), {"result_ids": [result.id]}
+
+    return with_meta(own_tool(page_figure, holds=True), ToolMeta(kind="view", holds=True, outside=True))
+
+
+def _unit(found: TypedFigure) -> str | None:
+    return normalize_unit({"percent": "%", "days": "days"}.get(found.kind or "", found.detail or ""))
+
+
+def figure_after(words: str, page: str, ctx: RunContext) -> tuple[TypedFigure, str]:
+    """The first figure on a page behind these words, and the words around it. Raises `KeystoneError`."""
+    wanted = re.compile(r"\s+".join(map(re.escape, words.split())), re.IGNORECASE)
+    places = list(wanted.finditer(page)) if words.strip() else []
+    if not places:
+        raise KeystoneError(f"“{words}” does not stand on the page", fix="give words as the page writes them")
+    for place in places:
+        behind = page[place.end():place.end() + NEAR]
+        if (found := next((f for f in in_digits(behind, frozenset(), ctx.display) if f.value is not None), None)):
+            return found, page[max(0, place.start() - 40):place.end() + NEAR].strip()
+    raise KeystoneError(f"no figure stands within {NEAR} characters after “{words}”",
+                        fix="give the words right before the figure")
 
 
 def web_problems(agents: Mapping[str, AgentSpec], search: WebSearch | None) -> list[Problem]:

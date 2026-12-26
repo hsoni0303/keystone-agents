@@ -28,6 +28,7 @@ It can be any agent of the team. What a member makes is handed over with the lea
 | `workbook` | `.xlsx` | Sheets laid out for reading, with totals as formulas and a sheet that says where the data came from |
 | `slides` | `.pptx` | Something to present: points, large figures, charts, diagrams, small tables, speaker notes |
 | `export` | `.xlsx`, `.csv` | The rows of held lists as they are, to use elsewhere |
+| `design` | `.png`, `.pdf`, `.html` | Anything to be looked at: a poster, an invitation, a social post, a logo, slides drawn freely, a screen of an app. Off until you name it: see [Designs](#designs) |
 | `app` | `.html` | A small web app to try things out in the data. Off until you name it: see [Small web apps](apps.md) |
 
 In a bar or column chart where each label belongs to one group only, the colour shows the group and no empty places are left between the bars.
@@ -45,6 +46,19 @@ Several can be asked for at once; they are made at the same time. "Make the char
 5. Code measures what was made (pages, sheets, rows, marks), and the answer quotes that.
 
 A list its source cut short is not ranked or drawn as if it were whole.
+
+## Designs
+
+```yaml
+artifacts:
+  browser: docker                 # needed: it draws the sheets (`keystone computer build`)
+  kinds:
+    design: {enabled: true}
+```
+
+"Make a poster for the summer party." A writer drafts each sheet as HTML and CSS, up to twelve, in one of ten sizes: paper (`a4`, `a4_wide`, `a3`, `letter`), social posts (`square`, `story`), `wide`, `card`, `phone` and `website`. A browser in a container without a network draws them as pictures and one PDF. What it can't show properly goes back to the writer: words that run out of the sheet, are cut off by a box, or are too small to be read.
+
+A design needs no held data. A figure in it is cited or is the person's own, as everywhere. Its pictures are drawn shapes: it can't take photos or load any. It is a picture of a website or an app, and does nothing: to use one, ask for a [small web app](apps.md).
 
 ## Getting the files
 

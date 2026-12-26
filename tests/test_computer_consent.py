@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from keystone.computer.asking import question
-from keystone.computer.computers import Computer
+from keystone.computer.computers import Computer, Desk
 from keystone.computer.config import ComputerConfig
 from keystone.core.display import DEFAULT_DISPLAY
 
@@ -24,10 +24,11 @@ PAGE = """- generic [ref=e1]:
 
 
 def asked(ref: str, *, allowed: bool = True) -> tuple[str, bool] | None:
-    computer: Any = Computer(key="k", machine=None, net=None, owner="o", page=PAGE)  # type: ignore[arg-type]
+    computer: Any = Computer(key="k", machine=None, net=None, owner="o")  # type: ignore[arg-type]
     if allowed:
         computer.allowed.add(("t", "shop.example"))
-    return question(computer, [{"do": "click", "ref": ref}], SHOP, "t", ComputerConfig(), DEFAULT_DISPLAY)
+    desk = Desk(computer, "t", PAGE)
+    return question(desk, [{"do": "click", "ref": ref}], SHOP, "t", ComputerConfig(), DEFAULT_DISPLAY)
 
 
 def test_a_page_cant_pass_its_words_off_as_a_button() -> None:

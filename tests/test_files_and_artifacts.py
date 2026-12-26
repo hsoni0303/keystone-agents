@@ -204,3 +204,10 @@ def test_writers_of_files_get_the_house_style_and_your_checks() -> None:
     assert str(writer.prompt).endswith("Write plainly.")
     assert writer.report.checks["house_style"] == writer.report.checks["artifact"] == "send_back"
     assert "house_style" in artifact_problems({}, config)[-1].message
+
+
+def test_a_line_runs_over_names_that_have_an_order() -> None:
+    rows = [{"on": day, "loans": n} for n, day in enumerate(("Mon", "Tue", "Wed"), 1)]
+    assert chart(rows, form="line", category="on", values=["loans"]).form == "line"
+    with pytest.raises(ArtifactError):
+        chart([{"on": name, "loans": 1} for name in ("Mon", "North")], form="line", category="on", values=["loans"])

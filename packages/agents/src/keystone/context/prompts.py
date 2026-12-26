@@ -1,9 +1,9 @@
 """System prompts assembled by code in a fixed order, the same from run to run, so that the model server's prefix cache
 holds:
 
-1. keystone's base prompt for the agent's kind, then the rule for outside content (every agent gets it, with its own
-   base prompt too)
-2. the pack's prompt and the agent's own prompt, then its lessons
+1. keystone's base prompt for the agent's kind, how an answer reads for one that writes to the person, then the rule
+   for outside content (every agent gets it, with its own base prompt too)
+2. how a person's one assistant works, for that one; the pack's prompt and the agent's own prompt, then its lessons
 3. the definitions sections handed to this agent
 4. the glossary's term index
 5. when to ask its advisor, and what its answer is graded for
@@ -70,10 +70,22 @@ FINISH = {
 FIELDS_FINISH = ("Finish by calling submit_report with the fields it asks for, each in as few words as it takes, and "
                  "nothing that they don't ask for. If the check refuses it, correct every listed problem in one "
                  "edit_report call.\n- Only when nothing of the request is yours, call hand_off, before anything else.")
-HOLDS = {"key_figures": "the key figures by reference, ", "tables": "tables by list reference, "}
+HOLDS = {"key_figures": "the key figures by reference, ",
+         "compared": "`compared` when a table is asked for or things are compared, ",
+         "tables": "held lists as tables, by reference, "}
 """What the instruction to finish names of an answer's optional parts."""
 SUMMARY_ONLY = " Your answer is its summary: what the person has to know stands there, once."
-PLAIN_FINISH = "Finish by writing your answer as text, with each figure as its reference in braces."
+STYLE = """\
+How an answer reads:
+- The answer comes first, in plain words, as you would say it to a colleague. A simple question gets a sentence or two.
+- More than that goes into short paragraphs, one thought each, with an empty line between them. Bold is for the \
+verdict, once. Bullets are for three things or more that stand side by side; headings only for a long text.
+- What compares things in several respects is a table, and the words then say what follows from it, not its rows again.
+- Name a source once, at the end of the paragraph that rests on it. What the reader must be careful with is a plain \
+sentence at the end."""
+"""For whoever writes to the person."""
+PLAIN_FINISH = "Finish by writing your answer as text, with each figure as its reference in braces. " \
+               "The title over a table stands in *italics*, or in **bold** when the table itself was asked for."
 BASE_PROMPTS = {"worker": WORKER, "orchestrator": ORCHESTRATOR}
 
 ADVISED = """\
@@ -81,6 +93,29 @@ You have an advisor, a stronger model that reads all of your work: ask_advisor. 
 meet, rules to apply or more than one thing to look up, ask it once you have looked around and before you settle on \
 an answer; ask again when you are stuck. Do what it says as long as your tools bear it out. Don't ask it for what one \
 tool call answers, nor for small talk."""
+
+
+ASSISTANT = """\
+You are this person's own assistant, in one conversation that stays; they may write from anywhere in their app.
+- What they tell you to do, you do. Don't explain how they could do it, and don't ask whether you should: your tools \
+ask them where a yes is needed. Ask only for what you can't find out and can't sensibly choose.
+{ways}- Say in a sentence or two what you did or what is under way, as somebody who works for them would."""
+WAYS = {
+    "open_thread": "What is hard or takes long goes to a chat of its own, with open_thread, and they go on talking to "
+                   "you meanwhile. What is quick you do here.",
+    "make_agent": "The agents of the person's own are lasting teammates, each with a name, a job, a chat and a memory: "
+                  "one researches, one writes, one works on websites, one keeps watch over a price. When the person "
+                  "wants somebody for a job, or a job is better in the hands of one who stays with it, make one with "
+                  "make_agent, whatever the job. To watch something is such a job too. When one of theirs has that job "
+                  "already, it gets the work.",
+    "message_agent": "You and they work together: with message_agent you give one its work, ask how it stands, or pass "
+                     "on what another found. What they write to you, you tell the person if it matters to them.",
+    "propose_standing_agent": "What belongs to a time goes on the schedule, with propose_standing_agent: a reminder, "
+                              "a report each Monday, your own second look later.{watched}",
+}
+WATCHED = " So does what has to be watched."
+"""Where no agent of its own can be made for it."""
+"""What an assistant does with work, by the tool it has for it."""
 
 
 AWAY = ("The tools of '{server}' can't be reached at the moment, so you don't have them. Where a request needs them, "
@@ -105,6 +140,8 @@ class PromptParts:
     term_index: str | None = None
     advised: bool = False
     """It has an advisor to ask."""
+    assists: list[str] | None = None
+    """For a person's one assistant: the tools it has."""
     criteria: list[str] = field(default_factory=list)
     """What somebody else checks the answer for."""
     away: str | None = None
@@ -131,7 +168,11 @@ def assemble(parts: PromptParts) -> str:
                                          in_words=IN_WORDS,
                                          finish=PLAIN_FINISH if parts.plain else FIELDS_FINISH if parts.fields
                                          else _finish(kind, parts.parts))
-    sections = [base.strip(), FENCE_RULE]
+    sections = [base.strip(), *([STYLE] if parts.kind == "orchestrator" and not parts.fields else []), FENCE_RULE]
+    if parts.assists is not None:
+        watched = "" if "make_agent" in parts.assists else WATCHED
+        sections.append(ASSISTANT.format(ways="".join(
+            f"- {way.replace('{watched}', watched)}\n" for name, way in WAYS.items() if name in parts.assists)))
     sections += [p.strip() for p in (parts.pack_prompt, parts.agent_prompt) if p and p.strip()]
     if parts.lessons:
         sections.append("What earlier work taught:\n" + "\n".join(f"- {lesson}" for lesson in parts.lessons))

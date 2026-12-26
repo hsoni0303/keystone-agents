@@ -16,7 +16,7 @@ from keystone.core.references import bare, resolve, strings
 from keystone.core.results import Results
 from keystone.core.run import RunContext
 from keystone.core.specparts import FileTool
-from keystone.core.state import PAGES_READ, person_words
+from keystone.core.state import PAGES_READ, SHUT_SITES, person_words
 from keystone.core.words import phrase
 
 REMOVED = phrase("[address removed]")
@@ -38,6 +38,8 @@ _BARE = re.compile(r"(?:\b(?:https?|ftp|wss?|file)\s?:[/\\]{1,}|\b(?:javascript|
 _PAGE = re.compile(r"#page=\d+$")
 """The page of a PDF, which code adds to an address that was given."""
 _AFTER = ".,;:!?*_~'\""
+_UNDER_A_COUNTRY = frozenset({"co", "com", "org", "net", "gov", "ac", "edu"})
+"""As in `example.co.uk`."""
 
 
 def host_of(url: str) -> str:
@@ -59,6 +61,15 @@ def on_site(url: str, sites: Iterable[str]) -> bool:
     host = host_of(url)
     names = [host_of(f"https://{site}") for site in sites]
     return bool(host) and any(name and (host == name or host.endswith("." + name)) for name in names)
+
+
+def front_page(url: str) -> str:
+    """The front page of the site of an address: `https://www.example.com`. Empty where the name could itself carry
+    something: a subdomain, whose owner sees each name asked for, a port, a number."""
+    host = host_of(url)
+    names = host.removeprefix("www.").split(".")
+    country = len(names) == 3 and len(names[2]) == 2 and names[1] in _UNDER_A_COUNTRY
+    return f"https://{host}" if (len(names) == 2 or country) and names[-1].isalpha() and all(names) else ""
 
 
 class GivenAddresses:
@@ -97,16 +108,25 @@ class GivenAddresses:
             if not any(bare in a for a in args) for text in value)
 
     def found(self, asked: str) -> str:
-        """The address to open, from a reference or as written; refused when nobody gave it."""
+        """The address to open, from a reference or as written; refused when nobody gave it. The front page of a site
+        needs nobody to give it: where to begin when a search finds nothing."""
         held = resolve(bare(asked), self.ctx.results)
         url = held.value.strip() if held is not None and isinstance(held.value, str) else asked.strip()
         if "://" not in url:
             url = f"https://{url}"
-        if not host_of(url) or url not in self:
+        front = front_page(url)
+        if not host_of(url) or (url.rstrip("/") != front and url not in self):
+            begin = f". You may open the front page of this site, {front}, and go on from there" if front else ""
             raise KeystoneError("that address isn't one you were given",
                                 fix="use the reference of a held one, e.g. {w1.results[0].url}, a link in a page you "
-                                    "read, or one the person wrote, exactly as written; to find others, search")
+                                    f"read, or one the person wrote, exactly as written; to find others, search{begin}")
         return url
+
+
+def shut_sites(ctx: RunContext) -> set[str]:
+    """Sites that let nobody in during this question. Whoever works on it goes on without them."""
+    found: set[str] = ctx.services.setdefault(SHUT_SITES, set())
+    return found
 
 
 def count_page(ctx: RunContext, most: int) -> None:

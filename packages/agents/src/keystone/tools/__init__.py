@@ -3,7 +3,7 @@ registry that lets specs name tools. Every tool is a plain LangChain `BaseTool`.
 
 from keystone.core.holding import hold, list_infos, refused, view_of
 from keystone.core.tooling import ToolMeta, call_key, meta_of, with_meta
-from keystone.tools import arithmetic, attachments, knowledge, masters, people, period, tables, web
+from keystone.tools import arithmetic, attachments, knowledge, masters, people, period, screen, tables, web
 from keystone.tools.attachments import FILE_TOOLS, SHELVES, FileShelf, attached_files, file_problems
 from keystone.tools.config import WebConfig, WebSearchConfig
 from keystone.tools.expressions import Evaluator, ExpressionError, Quantity
@@ -16,6 +16,7 @@ from keystone.tools.meta import (
     CALENDAR_EVENTS,
     CALENDAR_TOOLS,
     CHANGE_AGENT,
+    CHANGE_CHATS,
     CHANGE_TODO,
     CHANGE_WORK,
     CHANNEL_TOOLS,
@@ -28,6 +29,7 @@ from keystone.tools.meta import (
     KEEP_SKILL,
     MAIL_TOOLS,
     MAKE_AGENT,
+    MESSAGE_AGENT,
     MORNING_BRIEF,
     NOTE_TOOLS,
     OPEN_CHANNEL,
@@ -74,6 +76,7 @@ __all__ = [
     "CALENDAR_EVENTS",
     "CALENDAR_TOOLS",
     "CHANGE_AGENT",
+    "CHANGE_CHATS",
     "CHANGE_TODO",
     "CHANGE_WORK",
     "CHANNEL_TOOLS",
@@ -87,6 +90,7 @@ __all__ = [
     "KEEP_SKILL",
     "MAIL_TOOLS",
     "MAKE_AGENT",
+    "MESSAGE_AGENT",
     "MORNING_BRIEF",
     "NOTE_TOOLS",
     "OPEN_CHANNEL",
@@ -141,6 +145,7 @@ __all__ = [
     "period",
     "refused",
     "register_tool",
+    "screen",
     "tables",
     "tool",
     "view_of",

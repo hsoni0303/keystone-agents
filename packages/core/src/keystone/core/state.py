@@ -56,6 +56,9 @@ TOLD_BY_AGENT: Final = "told_by_agent"
 SENT: Final = "sent_meanwhile"
 """The service with what the person sent to an agent at work, once it was read."""
 
+SPEAKS_AS: Final = "speaks_as"
+"""The service with the name of the one who answers, in a chat where several do."""
+
 GO_AHEAD: Final = "go_ahead"
 """The service with which an app says for one run that a research begins without showing its questions first."""
 
@@ -115,6 +118,7 @@ PLANS: Final = "plans"
 """The service that holds the run's plans, by the call of the agent that made each."""
 
 PAGES_READ: Final = "pages_read"
+SHUT_SITES: Final = "shut_sites"
 SKILLS_READ: Final = "skills_read"
 """The services that list what the run has opened, so that its limits hold for the whole team."""
 

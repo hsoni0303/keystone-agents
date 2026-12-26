@@ -267,6 +267,11 @@ def given_numbers(text: str, display: Display = DEFAULT_DISPLAY) -> set[float]:
                                              for _, _, value in _spelled(text, language)}
 
 
+def is_time(text: str) -> bool:
+    """Whether it is a time of day and nothing else."""
+    return _TIME.fullmatch(text.strip()) is not None
+
+
 def written_numbers(text: str, display: Display = DEFAULT_DISPLAY) -> set[float]:
     """Every number `text` states: as its digits say, with the scale written after it ("1.2M" is 1.2 and 1,200,000), and
     the hours and minutes of a time of day."""

@@ -26,6 +26,7 @@ from keystone.agents.problems import agent_problems
 from keystone.agents.requests import Requests, RequestsConfig
 from keystone.agents.rules import ApprovalRules, ApprovalsConfig
 from keystone.agents.spending import Spending, SpendingConfig
+from keystone.agents.watched import Watched
 from keystone.artifacts import Artifacts, ArtifactsConfig
 from keystone.computer import ComputerConfig, Computers
 from keystone.context import ContextConfig
@@ -368,8 +369,12 @@ class Keystone(Asking, Editing):
                                     "computers": self.computers, "artifacts": self.artifacts,
                                     "requests": self.requests, "tool_owners": self.builder.owners,
                                     "trusted_sites": self.page_reader.config.sites, **self.services}
-        return RunContext(principal=principal, thread_id=thread_id, display=self.display, features=self.features,
-                          services=services, incognito=incognito)
+        ctx = RunContext(principal=principal, thread_id=thread_id, display=self.display, features=self.features,
+                         services=services, incognito=incognito)
+        if self.page_reader.config.in_browser and any(
+                "browser" in self.builder.computer_parts(name) for name in self.agents):
+            ctx.services["page_reader"] = Watched(ctx, self.page_reader, needed=True)
+        return ctx
 
     def file(self, thread_id: str, artifact: str, name: str) -> Path:
         """Where a file an agent made is kept."""

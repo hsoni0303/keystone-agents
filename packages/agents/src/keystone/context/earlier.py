@@ -24,7 +24,7 @@ from keystone.core.references import find_all, held_for
 from keystone.core.results import Results
 from keystone.core.run import RunContext, current
 from keystone.core.sources import named_sources
-from keystone.core.state import CARRIED, FINAL, SENT, TURNS, asks, by_agent, question_at, read
+from keystone.core.state import CARRIED, FINAL, SENT, SPEAKS_AS, TURNS, asks, by_agent, question_at, read
 from keystone.core.tokens import CHARS_PER_TOKEN, DEFAULT_CONTEXT_TOKENS, estimate, has_reasoning, without_reasoning
 
 
@@ -191,5 +191,5 @@ class EarlierTurns(RequestMiddleware[EarlierState]):
                 "text": final.get("text"), "results": list(dict.fromkeys(rests)),
                 "sources": [s.model_dump(mode="json") for s in named_sources(cited, ctx.results, ctx.display)],
                 "figures": dict(figures[:self.settings.figures]), "outside": bool(outside), "alone": ctx.alone,
-                "by_agent": by_agent(messages[0]), "sent": list(ctx.service(SENT) or []),
+                "by_agent": by_agent(messages[0]), "by": ctx.service(SPEAKS_AS), "sent": list(ctx.service(SENT) or []),
                 "at": datetime.now(UTC).isoformat()}

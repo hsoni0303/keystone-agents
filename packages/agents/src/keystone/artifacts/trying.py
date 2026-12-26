@@ -14,7 +14,7 @@ from typing import Protocol, runtime_checkable
 from keystone.artifacts.material import Material
 from keystone.artifacts.page_data import varied
 from keystone.artifacts.pages import App, build, lines_before_script
-from keystone.computer.pages import Seen
+from keystone.computer.pages import Drawn, Seen
 from keystone.core.errors import KeystoneError
 from keystone.verify.protocols import Grading, Issue
 
@@ -30,6 +30,10 @@ class Browser(Protocol):
 
     async def open(self, pages: Sequence[str]) -> list[Seen]:
         """Each page (HTML) opened and used."""
+        ...
+
+    async def draw(self, page: str, width: int, height: int, *, only_look: bool = False) -> Drawn:
+        """The sheets of a design as pictures and a PDF, with what can't be read on them; `only_look`: only that."""
         ...
 
 
@@ -81,6 +85,8 @@ def _typed(seen: Seen, others: Sequence[Seen], app: App, material: Material) -> 
                 continue
             if line.strip() == number.group() and typed.value is not None and typed.value <= rows:
                 continue  # by itself in its place: a row's number, or how many rows there are of something
+            if typed.value is not None and typed.value <= seen.ticks:
+                continue  # how many boxes there are to tick, or how many are still open
             told.add(typed.text)
             yield "", (f"the page shows “{typed.text}” in “{line[:80]}” whatever its data says, so it was typed into "
                        "the page. Take it from `data`, let the reader enter it, or leave it out")

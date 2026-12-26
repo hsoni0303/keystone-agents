@@ -5,21 +5,23 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI
 
 from keystone.channels import Channels
-from keystone.channels.work import State, Work
+from keystone.channels.work import State, Talk, Work
 from keystone.core.depth import DEPTH
 from keystone.core.principal import Principal, public_thread
 from keystone.core.run import RunContext
 from keystone.core.state import BY_AGENT
 from keystone.server.chat_state import stop_waiting
-from keystone.server.chats import Chats
+from keystone.server.chats import RECENT, Chats
 from keystone.server.config import served_agents
 from keystone.server.queue import SIGNED_OUT, ThreadQueue
 from keystone.server.run import Run
+from keystone.standing.book import CHAT_OF
 from keystone.standing.ended import KIND
 from keystone.standing.running import held_in
 from keystone.storage import Chat, Placed, RunRecord
@@ -39,6 +41,7 @@ class ServedThreads:
         self.usual = chats.runs.usual
         self.waits: Callable[[Principal], Awaitable[list[Any]]] = _nobody_said
         """What waits for a person (`keystone.server.waiting`)."""
+        chats.queues.free = self._free
         chats.runs.on_done.append(self._ended)
 
     def may(self, person: Principal, agent: str) -> bool:
@@ -59,27 +62,63 @@ class ServedThreads:
     async def steer(self, work: Work, text: str) -> bool:
         return await self.chats.reach.steer(work.placed.thread, text, by_agent=True)
 
-    async def stop(self, work: Work) -> None:
-        await self.chats.queues.clear(work.placed.thread)
+    async def stop(self, work: Work | Talk) -> None:
+        await self.chats.queues.clear(work.thread)
         if work.state == "working" and work.run_id is not None:
-            await self.chats.reach.cancel((work.placed.thread, work.run_id))
+            await self.chats.reach.cancel((work.thread, work.run_id))
         elif work.state == "waiting":  # what it asked for is not done, whatever is answered later
-            await stop_waiting(self.keystone, work.agent, work.placed.thread)
-            await self.chats.runs.given_up(work.placed.thread)
+            await stop_waiting(self.keystone, work.agent, work.thread)
+            await self.chats.runs.given_up(work.thread)
 
-    async def delete(self, person: Principal, work: Work) -> None:
+    async def delete(self, person: Principal, work: Work | Talk) -> None:
         await self.chats.delete(person, work.id)
+
+    async def talks(self, person: Principal, words: list[str]) -> list[Talk]:
+        store, owner = self.chats.store, person.hashed_id()
+        if words:
+            found = [chat for chat, _ in await store.search(owner, words, RECENT)]
+        else:
+            found = [chat for archived in (False, True) for chat in await store.page(
+                owner, archived=archived, limit=RECENT, without=CHAT_OF)]
+        seen = [c for c in found if not c.id.startswith(CHAT_OF) and not await self.chats.incognito(person, c)]
+        latest = await self.chats.runs.latest_of([c.thread for c in seen])
+        queues = await asyncio.gather(*(self.chats.queues.store.read(c.thread) for c in seen))
+        return [Talk(c, _state(run := latest.get(c.thread), ThreadQueue.of(queue)), run.key[1] if run else None)
+                for c, queue in zip(seen, queues, strict=True)]
+
+    async def set(self, talk: Talk, **changes: Any) -> None:
+        await self.chats.store.change(talk.thread, **changes)
 
     async def stands(self, placed: Sequence[Placed]) -> list[Work]:
         threads = [p.thread for p in placed]
         latest = await self.chats.runs.latest_of(threads)
         chats = await asyncio.gather(*(self.chats.store.get(t) for t in threads))
         queues = await asyncio.gather(*(self.chats.queues.store.read(t) for t in threads))
-        return [_work(p, chat, latest.get(p.thread), ThreadQueue.of(queue))
-                for p, chat, queue in zip(placed, chats, queues, strict=True) if chat is not None]
+        works = {p.thread: _work(p, chat, latest.get(p.thread), ThreadQueue.of(queue))
+                 for p, chat, queue in zip(placed, chats, queues, strict=True) if chat is not None}
+        for work in sorted(works.values(), key=lambda w: w.placed.created_at):  # what it waits for was opened before
+            before = [works[t].state for t in work.placed.after if t in works]
+            if work.state == "queued" and {"waiting", "held"}.intersection(before):
+                works[work.placed.thread] = replace(work, state="held")
+        return list(works.values())
 
-    async def answer(self, person: Principal, work: Work) -> tuple[RunContext, dict[str, Any]]:
-        return await held_in(self.keystone, work.agent, person, work.placed.thread)
+    async def _free(self, thread: str) -> bool:
+        placed = await (await self._channels.store()).placed(thread)
+        return placed is None or all(work.over for work in await self.before(placed))
+
+    async def before(self, placed: Placed) -> list[Work]:
+        """The work whose results this piece needs."""
+        store = await self._channels.store()
+        found = await asyncio.gather(*(store.placed(t) for t in placed.after))
+        return await self.stands([p for p in found if p is not None])
+
+    @property
+    def _channels(self) -> Channels:
+        channels: Channels = self.keystone.services["channels"]
+        return channels
+
+    async def answer(self, person: Principal, work: Work | Talk) -> tuple[RunContext, dict[str, Any]]:
+        return await held_in(self.keystone, work.agent, person, work.thread)
 
     async def waiting(self, person: Principal) -> list[dict[str, Any]]:
         return [{"what": w.what, "title": w.title} for w in await self.waits(person)]
@@ -87,8 +126,7 @@ class ServedThreads:
     async def _ended(self, run: Run) -> None:
         """What came too late to be read there is asked next: nobody looks at such a chat who would ask it. And the
         person is told that it has ended."""
-        channels: Channels = self.keystone.services["channels"]
-        placed = await (await channels.store()).placed(run.key[0])
+        placed = await (await self._channels.store()).placed(run.key[0])
         if placed is None or not placed.by_agent:
             return
         if run.unread and run.outcome == "finished" and (

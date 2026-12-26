@@ -2,6 +2,17 @@
 
 What an agent can do is in its tools. keystone brings some, and takes yours: every keystone tool is a plain LangChain tool, and any LangChain tool works in keystone.
 
+**You choose them.** An agent has the tools you name under `tools:` and those of the MCP server under `mcp:`. Only a few come along by themselves, because something you switched on needs them, and each can be taken away:
+
+| It comes along | When | Without it |
+|---|---|---|
+| `calculate` | its figures are checked | `features: {calculate: false}` |
+| `ask_user` | it leads a team | `ask_user: false` at the agent |
+| `read_back` | always: it reads again what the agent itself found | – |
+| `recall` | it answers in chats | `context: {recall: {enabled: false}}` |
+| `search_docs`, `read_document` | it has `knowledge:` | leave `knowledge:` out |
+| `define` | the pack has a glossary | `context: {glossary: {define_tool: false}}` |
+
 ## Ready-made
 
 | Tool | What it does | Extra |
@@ -19,6 +30,7 @@ What an agent can do is in its tools. keystone brings some, and takes yours: eve
 | `read_back`, `recall` | Read a held result again; bring back one of an earlier question | – |
 | `web_search` | Search with SearXNG, Tavily, Brave, Exa, or any LangChain search tool | – |
 | `fetch_page` | A page's text, or its tables as lists. A PDF too, cited by page | `web`, for PDFs also `files` |
+| `page_figure` | One figure of a web page, by the words before it: what an agent that watches a price looks at | `web` |
 | `search_docs` | Search the project's collections of documents ([more](rag.md)); an agent with `knowledge:` has it | – |
 | `read_document` | Read on in a document that was found ([more](rag.md#reading-on)); an agent with `knowledge:` has it | – |
 | `read_attachment` | An attached file's text, or its tables as lists | `files` |
@@ -28,12 +40,14 @@ An agent has these only when you name them, and each has a page of its own:
 
 | Tool | What it does |
 |---|---|
-| `make_artifact` | [Files](artifacts.md): charts, reports, workbooks, slides |
+| `make_artifact` | [Files](artifacts.md): charts, reports, workbooks, slides, pictures |
 | `draft_request` | [Requests somebody else approves](requests.md) |
 | `propose_standing_agent` | [Standing agents](standing-agents.md) |
 | `open_thread`, `open_channel` | [Channels and threads](channels.md) |
+| `make_agent`, `change_agent`, `message_agent` | [Agents that people make](own-agents.md) |
+| `open_screen` | Opens a place of your app that the person asks for ([more](assistant.md#it-knows-what-is-open)) |
 | `add_todo`, `todos`, `report_todo`, `change_todo` | [To-do lists](todos.md) |
-| `save_data`, `save_text`, `open_file`, `list_files` | [A folder for each person](folder.md) |
+| `save_data`, `save_text`, `change_text`, `open_file`, `list_files` | [A folder for each person](folder.md) |
 
 `memory:` brings `remember_meaning`, `recall_chats` and others ([Memory](memory.md)), and `computer:` the browser, terminal and screen ([An agent's own computer](computer.md)).
 
@@ -128,6 +142,26 @@ mcp:
 agents:
   sales: {kind: worker, description: Sales, mcp: {server: shop, scopes: [sales]}}
 ```
+
+**This is how a platform you have already gets its agents:** put an MCP server before your backend, write its address here, and give each agent a prompt. [keystone-travel-demo](https://github.com/hsoni0303/keystone-travel-demo) is a whole project of that kind. Any MCP server works. It says more about a tool in the tool's `_meta`, all of it optional:
+
+```python
+@server.tool(meta={"keystone": {"kind": "rows", "whole": True, "units": {"rows.price": "money:EUR"}}})
+def orders(customer: str) -> dict: ...
+
+@server.tool(meta={"keystone": {"risk": "write"}})
+def refund(order: str) -> dict: ...
+```
+
+| Fact | What it says |
+|---|---|
+| `units`, `meanings` | what each figure is, by its place in the answer |
+| `kind: rows`, `whole` | it gives a list; that list is all there is |
+| `risk: write` | it changes something: each call waits for the person's yes |
+| `origin`, `as_of` | who publishes the figures; the field with the time they are from |
+| `outside` | it passes on what others wrote |
+
+A tool without these runs without a question only when it has MCP's own hint `readOnlyHint`.
 
 A trusted server gets the person's own token and is believed about its tools: their units, what they mean, `as_of`, `origin`, and `outside` for one that passes on what others wrote. From any other, each call waits for approval unless you list the tool under `reads`, and what comes back is shown as outside text. Reads share one session per question and are made once; `keep` holds them between questions until the server's data changes. A long list that comes in pages is read to its end.
 

@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI
 from pydantic import BaseModel
 
 from keystone.channels import ChannelError, Channels
-from keystone.core.principal import Principal, thread_key
+from keystone.core.principal import Principal, public_thread, thread_key
 from keystone.server.capabilities import CHANNELS, requires
 from keystone.server.chats import Chats
 from keystone.server.errors import refuse_with
@@ -113,5 +113,6 @@ async def _chats(chats: Chats, found: Sequence[Placed]) -> list[dict[str, Any]]:
     summaries = await chats.summaries([there[p.thread] for p in placed])
     return [summary.model_dump(mode="json") | {
         "channel": p.channel, "by_agent": p.by_agent, "depth": p.depth,
+        "after": [public_thread(t) for t in p.after],
         "asked_in": there[p.asked_in].id if p.asked_in in there else None}
         for p, summary in zip(placed, summaries, strict=True)]

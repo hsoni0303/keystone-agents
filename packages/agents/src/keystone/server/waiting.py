@@ -13,9 +13,19 @@ from pydantic import BaseModel
 
 from keystone.core.clock import today
 from keystone.core.connectors import title_of
-from keystone.core.principal import Principal
+from keystone.core.principal import Principal, public_thread
 from keystone.server.auth import Person
-from keystone.server.capabilities import ACCOUNTS, CALENDAR, CHAT, MAIL, REQUESTS, STANDING, TODOS, features_on
+from keystone.server.capabilities import (
+    ACCOUNTS,
+    CALENDAR,
+    CHAT,
+    COMPUTER,
+    MAIL,
+    REQUESTS,
+    STANDING,
+    TODOS,
+    features_on,
+)
 from keystone.server.chats import Chats
 
 if TYPE_CHECKING:
@@ -26,11 +36,12 @@ LOOKS_BACK = 200
 
 
 class Waits(BaseModel):
-    kind: Literal["chat", "request", "standing", "todo", "draft", "account"]
-    what: Literal["answer", "decide", "send", "confirm", "accept", "check", "due", "connect"]
+    kind: Literal["chat", "request", "standing", "todo", "draft", "account", "computer"]
+    what: Literal["answer", "decide", "send", "confirm", "accept", "check", "due", "connect", "take"]
     """What the person has to do: answer a question or an approval in a chat, decide on or send a request, confirm a
     standing agent, accept a suggested item, look at a report on one, or do one whose day has come; send a drafted
-    mail or event, or look whether one went out; connect an account again that doesn't let us in any more."""
+    mail or event, or look whether one went out; connect an account again that doesn't let us in any more; take the
+    computer, where a site (`title`) lets only a person in and the chat (`id`) waits for it."""
     id: str
     title: str
     since: datetime
@@ -79,9 +90,13 @@ def waiting_routes(app: FastAPI, keystone: Keystone, chats: Chats) -> Callable[[
                       detail=c.sign_in_again)
                 for c in await accounts.all(person.hashed_id()) if c.sign_in_again]
 
+    async def on_computers(person: Principal) -> list[Waits]:
+        return [Waits(kind="computer", what="take", id=public_thread(w.thread or ""), title=w.site, since=w.since)
+                for w in keystone.computers.wanting(person)]
+
     sources: dict[str, Callable[[Principal], Awaitable[list[Waits]]]] = {
         CHAT: in_chats, REQUESTS: in_requests, STANDING: in_standing, TODOS: in_todos,
-        ACCOUNTS: in_accounts}
+        ACCOUNTS: in_accounts, COMPUTER: on_computers}
 
     async def everything(person: Principal) -> list[Waits]:
         """The newest first."""

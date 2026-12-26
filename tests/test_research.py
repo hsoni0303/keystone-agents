@@ -9,7 +9,7 @@ import pytest
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.tools import StructuredTool
 
-from keystone.agents import Keystone
+from keystone.agents import Keystone, reading
 from keystone.core.events import Event, subscribe
 from keystone.core.research import ResearchSettings
 from keystone.core.specs import Worker
@@ -92,12 +92,31 @@ async def test_after_the_findings_there_is_one_round_with_the_tools_named() -> N
     assert "Not run" in str(model.seen[-1])
 
 
+async def test_a_question_has_one_research_and_then_its_answer(told: list[Event]) -> None:
+    again = call("research", title="The storm", questions=[{"id": "storm", "asks": "Which one?", "searches": [OPEN]}])
+    keystone, model = desk(again, "It was rebuilt.", ask="never")
+    assert "rebuilt" in (await keystone.ask("What of the pier?")).text
+    assert "had its research" in str(model.seen[-1])
+    assert len(named(told, "research.ended")) == 1
+
+
 async def test_when_its_time_is_up_a_research_goes_on_with_what_it_has(told: list[Event]) -> None:
     keystone, model = desk("It was rebuilt.", ask="never", seconds=0.4, pages=f"{OPEN} {SLOW}")
     answer = await asyncio.wait_for(keystone.ask("What of the pier?"), 20)
     assert named(told, "research.time_up") == [{"title": "The pier", "seconds": 0.4}]
     assert "the time for it was up" in str(model.seen[-1])
     assert "rebuilt" in answer.text
+
+
+async def test_a_model_that_never_ends_its_notes_holds_nothing_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(reading, "reply", never)
+    monkeypatch.setattr(reading, "NOTED_WITHIN_S", 0.2)
+    keystone, model = desk("Nothing is known.", ask="never")
+    await asyncio.wait_for(keystone.ask("What of the pier?"), 20)
+    assert "the model that reads them failed" in str(model.seen[-1])
 
 
 async def test_a_page_nobody_can_open_counts_for_the_lines_the_search_showed(told: list[Event]) -> None:

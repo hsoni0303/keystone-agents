@@ -29,6 +29,10 @@ COMPARING = re.compile(
     r"slower|stronger|weaker|heavier|lighter|fuller|emptier) than" + _THRESHOLD + r"|"
     r"(?:ahead|short) of|outsells?|outsold|exceeds?|exceeded|overtakes?|overtook|trails?|trailed|"
     r"(?:sits?|stands?|lies?|is|are|was|were|comes?|came) (?:just |well |far )?(?:above|below|behind) (?=[\w{])|"
+    r"(?:over|under|within|inside|outside|past|beyond|breaks?|busts?|keeps? to|keeping to) "
+    r"(?:the |its |their |your |our |that |this |both )?(?:\w+ ){0,2}?"
+    r"(?:budgets?|limits?|lines?|caps?|allowances?|targets?|plans?)|"
+    r"(?:over|under) (?:it|them|both|that)\b|fits?(?! (?:\d|\{|for\b|up\b))|"
     r"rose|risen|rises|grew|grown|grows|climbed|fell|fallen|falls|dropped|shrank|"
     r"(?:nearly|almost) (?:all|every|none)|most of|the majority|about half|a minority)\b", re.IGNORECASE)
 
@@ -44,19 +48,21 @@ def _plain(text: str) -> str:
 def unstated(texts: Iterable[tuple[str, str]], claims: Sequence[Claim], results: Results
              ) -> Iterator[tuple[str, str, str]]:
     """Where a sentence compares, the word that does it, and the sentence. A claim covers a sentence when one holds the
-    other's words, or when both name the same reference."""
-    said = [words for c in claims if (words := _plain(c.says))]
-    named = {bare(ref) for c in claims for ref in (*c.figures, c.rows, c.than) if isinstance(ref, str)}
+    other's words, or when both name the same reference; a sentence that compares twice needs two."""
+    stated = [(_plain(c.says), {bare(ref) for ref in (*c.figures, c.rows, c.than) if isinstance(ref, str)})
+              for c in claims]
     for path, text in texts:
         for sentence in sentences(text):
-            word = COMPARING.search(BRACED.sub("{}", sentence))
-            if word is None or _SUPPOSED.search(sentence):
+            words = [word.group(0) for word in COMPARING.finditer(BRACED.sub("{}", sentence))]
+            if not words or _SUPPOSED.search(sentence):
                 continue
             refs = {ref for ref in BRACED.findall(sentence)
                     if (found := resolve(ref, results)) is not None and found.is_figure}
             plain = _plain(sentence)
-            if refs and not refs & named and not any(one in plain or plain in one for one in said):
-                yield path, word.group(0), sentence
+            covered = sum(bool(refs & named) or (bool(says) and (says in plain or plain in says))
+                          for says, named in stated)
+            if refs and covered < min(len(words), 2):
+                yield path, words[covered], sentence
 
 
 @check("comparisons")

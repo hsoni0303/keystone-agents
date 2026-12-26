@@ -100,6 +100,7 @@ The client may send `{"type": "hush"}` (be silent, keep working) and `{"type": "
   | nothing | nothing | nothing |
 
   The words of the lines `stop` and `listening` ("stop", "never mind"; "okay", "thanks") are known without that model. When the model is not sure or does not answer within six seconds, it counts as something to add. If the agent could not read it any more, it is asked as the next question. So nothing they say is lost, with one exception: one to three words that the call itself is just saying are taken for its echo. A loudspeaker's echo is often written down wrongly ("I'm on it" comes back as "I'm all"), so the model is also told what the call was saying while they spoke.
+- **It doesn't answer itself.** Where a loudspeaker's sound gets back into the microphone, the call compares its wave with what it just played, before there are words. In the first three seconds of speaking, while a device still learns to cancel its echo, it listens 0.3 seconds longer before it falls silent for somebody. Use the browser's echo cancelling all the same (`echoCancellation: true`).
 - **What begins on their screen is heard too**: a question typed in the same chat is answered in the call.
 
 ## Approvals and questions
@@ -162,7 +163,7 @@ Measured on 36 spoken questions in English, German, French and Spanish, sent at 
 | the answer, checked | its first sound | 1.1 s | 2.4 s |
 | the end of what they say | the first sound of the answer | 9.2 s | 21 s |
 
-That was before sentences were spoken while the rest is written. What this brings, measured on eight spoken questions to the festival in `demo/` with `qwen3.8-flash-next` thinking as usual, four calls at a time, each once (2026-12-26): in four of them the voice had its first sentence 2.1 to 4.5 seconds before the whole answer was checked. In the other four it gained less than 0.1 seconds. The voice was a stand-in that takes 0.3 seconds, so the times above were not measured again.
+That was before sentences were spoken while the rest is written. What this brings, measured on eight spoken questions to a demo project with `qwen3.8-flash-next` thinking as usual, four calls at a time, each once (2026-12-26): in four of them the voice had its first sentence 2.1 to 4.5 seconds before the whole answer was checked. In the other four it gained less than 0.1 seconds. The voice was a stand-in that takes 0.3 seconds, so the times above were not measured again.
 
 The last row is mostly the time your agents take. When somebody spoke into an answer, the call was silent 0.13 to 0.23 s after they began (three calls). A slow network adds its own delay to all of these.
 

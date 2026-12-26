@@ -29,6 +29,10 @@ By default the new chat goes to the agent the person talks with. `directs: [anal
 
 With three more tools an agent follows such work: `work_status` (how each piece stands, and its result), `follow_up` (a change or a further question, in the same chat) and `change_work` (stop, resume, delete; also change the time of a [standing agent](standing-agents.md)). The person is asked before anything is deleted or a job is changed. [One assistant that hands work on](assistant.md) puts it all together.
 
+**One piece after another.** A piece that needs the results of others names them in `after`: it waits as `working`, begins once they have ended, and gets what they found. Split only what can't be one answer. Measured on one question with 173 facts to find (2026-12-25): one agent found 167 of them in 44 seconds with 136,000 tokens; split over chats that waited for each other it was 161 in 113 seconds with 364,000.
+
+**The person's other chats.** `read_chats` lists the chats they had, or gives the last answer of one. `change_chats` renames, pins, puts away, brings back, stops and deletes them; deleting takes the person's yes. What was asked as incognito is in neither.
+
 If only people should make channels, add an empty `channels: {}` to the project and name no tool.
 
 ## Settings

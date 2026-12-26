@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field, SecretStr
 
 from keystone.computer import Computer, ComputerError, ComputerRefusedError, Computers
 from keystone.computer.watching import NotVncError, Tickets, watch
-from keystone.core.principal import Principal, thread_key
+from keystone.core.addresses import host_of
+from keystone.core.principal import Principal, public_thread, thread_key
 from keystone.server.capabilities import COMPUTER, requires
 from keystone.server.errors import refuse_with
 
@@ -36,9 +37,12 @@ class Secret(BaseModel):
     value: SecretStr = Field(max_length=2_000)
 
 
-def _state(computer: Computer | None) -> dict[str, Any]:
+def _state(computer: Computer | None, person: Principal) -> dict[str, Any]:
+    desks = [d for d in computer.desks.values() if d.url.startswith("http") and d.chat
+             and d.chat == thread_key(person, public_thread(d.chat))] if computer and computer.running else []
     return {"running": bool(computer and computer.running), "hand": computer.hand if computer else "agent",
-            "shows": bool(computer and computer.shows)}
+            "shows": bool(computer and computer.shows),
+            "desks": [{"thread_id": public_thread(d.chat or ""), "site": host_of(d.url)} for d in desks]}
 
 
 def _chat(person: Principal, thread_id: str | None) -> str | None:
@@ -59,24 +63,26 @@ def computer_routes(app: FastAPI, keystone: Keystone) -> None:
 
     @app.get("/computer")
     async def state(person: Owner, thread_id: str | None = None) -> dict[str, Any]:
-        """Whether it runs, who has it in hand, and whether its screen shows anything. `thread_id` matters where each
-        chat has its own."""
-        return _state(computers.of(person, _chat(person, thread_id)))
+        """Whether it runs, who has it in hand, whether its screen shows anything, and which chats have a page open on
+        it (`desks`). `thread_id` matters where each chat has its own."""
+        return _state(computers.of(person, _chat(person, thread_id)), person)
 
     @app.post("/computer/hand")
     async def hand(to: Hand, person: Owner, thread_id: str | None = None) -> dict[str, Any]:
         """Take it over, or give it back; it is switched on if need be. A run that waits for it goes on when its
         question is answered."""
-        found = await computers.ready(person, _chat(person, thread_id))
-        await found.give(to.to)
+        chat = _chat(person, thread_id)
+        found = await computers.ready(person, chat)
+        await found.give(to.to, chat)
         if to.show and to.to == "person":
-            await found.ask("open", url=to.show, for_person=True)
-        return _state(found)
+            await found.desk(chat).ask("open", url=to.show, for_person=True)
+        return _state(found, person)
 
     @app.post("/computer/secret", status_code=204)
     async def secret(given: Secret, person: Owner, thread_id: str | None = None) -> None:
         """Type it into the field an agent asked it for (`secret` of its question). It is not kept."""
-        await _theirs(computers, person, thread_id).enter(given.ref, given.value.get_secret_value(), given.site)
+        desk = _theirs(computers, person, thread_id).desk(_chat(person, thread_id))
+        await desk.enter(given.ref, given.value.get_secret_value(), given.site)
 
     @app.delete("/computer", status_code=204)
     async def remove(person: Owner, thread_id: str | None = None) -> None:
@@ -96,10 +102,22 @@ def _screen_routes(app: FastAPI, computers: Computers) -> None:
         return Response(base64.b64decode(found["picture"]), media_type="image/jpeg",
                         headers={"Cache-Control": "no-store"})
 
+    @app.get("/computer/desk")
+    async def desk(person: Owner, thread_id: str) -> Response:
+        """The page a chat has open there as it is now, a picture, whichever is in front."""
+        found = _theirs(computers, person, thread_id).desks.get(_chat(person, thread_id))
+        if found is None or not found.url:
+            raise ComputerRefusedError("this chat has no page open")
+        return Response(await found.glance(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
     @app.post("/computer/view")
     async def view(person: Owner, thread_id: str | None = None) -> dict[str, str]:
-        """Where a VNC client (noVNC) finds the live screen: a web socket that opens once, within half a minute."""
-        return {"path": f"/computer/view/{tickets.give(_theirs(computers, person, thread_id))}"}
+        """Where a VNC client (noVNC) finds the live screen, with the page of that chat in front: a web socket that
+        opens once, within half a minute."""
+        found = _theirs(computers, person, thread_id)
+        if thread_id and found.hand == "agent":
+            await found.ask("show", for_person=True, who=_chat(person, thread_id), raised=False)
+        return {"path": f"/computer/view/{tickets.give(found)}"}
 
     @app.websocket("/computer/view/{ticket}")
     async def live(socket: WebSocket, ticket: str) -> None:

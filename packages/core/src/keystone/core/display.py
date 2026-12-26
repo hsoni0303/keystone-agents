@@ -18,6 +18,7 @@ from keystone.core.strict import Strict
 from keystone.core.words import phrase, unfit
 
 NOT_CHECKED = phrase("Not fully checked")
+YES, NO = phrase("yes"), phrase("no")
 AS_OF, COVERS = phrase("Data as of {}."), phrase("Figures cover: {}.")
 """What stands under an answer, for the eyes."""
 """How the line begins that says so under an answer."""
@@ -233,7 +234,7 @@ def figure(value: Any, unit: str | None = None, display: Display = DEFAULT_DISPL
     if kind in units.TIME_KINDS:
         return moment(value, kind, display)
     if isinstance(value, bool) or not isinstance(value, int | float | Decimal):
-        return str(value)
+        return display.say(YES if value else NO) if isinstance(value, bool) else str(value)
     value = float(value)
     if kind == "clock":
         return time(*divmod(int(value) % MINUTES_A_DAY, 60)).strftime(display.time_format)

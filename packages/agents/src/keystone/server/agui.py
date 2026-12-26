@@ -55,6 +55,7 @@ from keystone.core.references import resolve
 from keystone.core.results import Results
 from keystone.core.state import ASKED_AS, BY_AGENT, FINAL, GO_AHEAD, GOES_ON_ELSEWHERE, MOST_STEPS, SPOKEN, STILL_OURS
 from keystone.core.units import TIME_KINDS, is_number, kind_of
+from keystone.own_agents.messages import MESSAGE, message_of
 from keystone.server.chat_state import (
     AT,
     asks_incognito,
@@ -66,6 +67,7 @@ from keystone.server.chat_state import (
     waits_for,
 )
 from keystone.server.run import as_custom, run_failed
+from keystone.tools.screen import screen_of
 from keystone.voice import asked_aloud
 
 if TYPE_CHECKING:
@@ -283,6 +285,7 @@ class KeystoneAGUIAgent(LangGraphAgent):  # type: ignore[misc]  # the adapter sh
         if (depth := depth_asked(input)) in self.keystone.builder.depths:  # one kept for later may be gone by now
             self.ctx.services[DEPTH] = depth
         props = input.forwarded_props if isinstance(input.forwarded_props, dict) else {}
+        self.ctx.services |= screen_of(props) | {MESSAGE: message_of(props)}
         self.ctx.services |= {name: props.get(name) for name in (HAND_ON_TO, HANDED_ON)}
         if asked_by_agent(input):
             self.ctx.services.setdefault("priority", "thread")

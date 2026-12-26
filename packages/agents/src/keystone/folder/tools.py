@@ -1,11 +1,14 @@
-"""`save_data`, `save_text`, `open_file` and `list_files`: what an agent does with the person's folder. Figures get in
-only from held results or from a program, never typed, and come out with where they are from."""
+"""`save_data`, `save_text`, `change_text`, `open_file` and `list_files`: what an agent does with the
+person's folder. Figures get in only from held results or from a program, never typed, and come out with where they are
+from."""
 
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from typing import TYPE_CHECKING, Annotated, Any
 
+from langchain_core.messages import HumanMessage
 from langchain_core.tools import BaseTool
 from pydantic import Field
 
@@ -17,11 +20,12 @@ from keystone.core.render import render
 from keystone.core.results import Result
 from keystone.core.run import RunContext, current
 from keystone.core.sources import outside_sources
+from keystone.core.strict import Strict
 from keystone.core.tooling import Runtime, messages_of, own_tool
 from keystone.documents import ENDINGS
 from keystone.documents.showing import Source, hold_tables, hold_text, placed
 from keystone.documents.worker import read_file
-from keystone.folder.kept import FolderError, Kept, as_csv, kept_as
+from keystone.folder.kept import FolderError, Kept, as_csv, kept_as, tidy
 from keystone.verify.given import stated
 
 if TYPE_CHECKING:
@@ -31,7 +35,7 @@ DATA, TEXT = ".csv", (".md", ".txt")
 
 
 def folder_tools(folder: Folder) -> list[BaseTool]:
-    return [make(folder) for make in (_save_data, _save_text, _open, _list)]
+    return [make(folder) for make in (_save_data, _save_text, _change_text, _open, _list)]
 
 
 def _rows(value: Any) -> list[Any]:
@@ -83,24 +87,83 @@ def _save_text(folder: Folder) -> BaseTool:
             file: Annotated[str, Field(description="its name, ending in .md or .txt")],
             text: Annotated[str, Field(description="figures by reference: {p1.total}")], runtime: Runtime) -> str:
         """Write a text into a file of the person's folder: a draft, a list, a summary for another agent. For data use
-        `save_data`."""
+        `save_data`; to change a text that is there, `change_text`."""
         ctx = current(runtime)
         try:
             if not file.strip().lower().endswith(TEXT):
                 raise FolderError("a text ends in .md or .txt", fix="for data use save_data")
-            stated(ctx, messages_of(runtime), BRACED.sub(" ", text))
-            shown = render(text, ctx.results, ctx.display)
-            if shown.unresolved:
-                raise FolderError(unresolved_reason(shown.unresolved[0], ctx.results))
-            data = shown.text.encode()
-            kept = await asyncio.to_thread(folder.write, folder.owner(ctx.principal), kept_as(
-                file, data, how="text", from_code=True, from_outside=bool(outside_sources(ctx)), **_writer(ctx)), data)
+            there = await _as_read(folder, ctx, file)
+            kept = await _written(folder, ctx, file, _said(ctx, runtime, text, there or ""))
         except KeystoneError as exc:
             return f"Not saved: {exc.advice}"
-        ctx.emit("folder.saved", path=kept.path, by=kept.by, how=kept.how)
         return f"{kept.path} is in the person's folder."
 
     return own_tool(save_text)
+
+
+class Change(Strict):
+    old: str = Field(description="a passage exactly as it stands in the file, once; empty: the end of the file")
+    new: str = Field(description="what comes in its place, figures by reference; keep in it what is to stay")
+
+
+def _change_text(folder: Folder) -> BaseTool:
+    async def change_text(file: str, changes: list[Change], runtime: Runtime) -> str:
+        """Change passages of a text in the person's folder, after `open_file`. All else stays as it is, letter for
+        letter: use it for every change of a text that is there, and `save_text` only to write one anew."""
+        ctx = current(runtime)
+        try:
+            text = await _as_read(folder, ctx, file)
+            if text is None:
+                raise FolderError(f"you haven't read {file} as it is now", fix=f"open_file('{file}') first")
+            for one in changes:
+                new = _said(ctx, runtime, one.new, text)
+                if not one.old:
+                    text = f"{text.rstrip()}\n\n{new}\n"
+                    continue
+                if (times := text.count(one.old)) != 1:
+                    raise FolderError(f"“{one.old[:60]}” stands there {times} times", fix=(
+                        "give a longer passage, exactly as open_file shows it"))
+                text = text.replace(one.old, new)
+            kept = await _written(folder, ctx, file, text)
+        except KeystoneError as exc:
+            return f"Not changed: {exc.advice}"
+        return f"{kept.path} is changed. All else in it is as it was."
+
+    return own_tool(change_text)
+
+
+async def _as_read(folder: Folder, ctx: RunContext, file: str) -> str | None:
+    """A text of the folder, when the agent knows it as it is now."""
+    with suppress(KeystoneError):
+        kept = await folder.get(ctx.principal, file)
+        if kept.sha256 == _read_last(ctx, file) or kept.last_by(ctx.frame.agent, ctx.thread_id):
+            data = await asyncio.to_thread(folder.read, folder.owner(ctx.principal), kept.path)
+            return data.decode("utf-8", "replace")
+    return None
+
+
+def _said(ctx: RunContext, runtime: Any, text: str, there: str) -> str:
+    """A text with its figures filled in. Typed ones are refused, but for those that stand in the file already."""
+    stated(ctx, [*messages_of(runtime), HumanMessage(there)], BRACED.sub(" ", text))
+    shown = render(text, ctx.results, ctx.display)
+    if shown.unresolved:
+        raise FolderError(unresolved_reason(shown.unresolved[0], ctx.results))
+    return shown.text
+
+
+async def _written(folder: Folder, ctx: RunContext, file: str, text: str) -> Kept:
+    data = text.encode()
+    kept = await asyncio.to_thread(folder.write, folder.owner(ctx.principal), kept_as(
+        file, data, how="text", from_code=True, from_outside=bool(outside_sources(ctx)), **_writer(ctx)), data,
+        read=_read_last(ctx, file))
+    ctx.emit("folder.saved", path=kept.path, by=kept.by, how=kept.how)
+    return kept
+
+
+def _read_last(ctx: RunContext, file: str) -> str | None:
+    """The sha256 of a file as this chat opened it last."""
+    path = tidy(file)
+    return next((r.args.get("version") for r in reversed(ctx.results.all()) if r.args.get("file") == path), None)
 
 
 def _open(folder: Folder) -> BaseTool:
@@ -139,9 +202,12 @@ async def _read(folder: Folder, ctx: RunContext, owner: str, kept: Kept) -> Show
     found = await read_file(folder.file(ctx.principal, kept.path), ENDINGS[ending], folder.config.read)
     notes = [*found.left_out(), *(["made by a program: its figures are worked out, not from a source"]
                                   if kept.how == "program" else [])]
-    source = Source(kind="file", tool="open_file", what="file", named="file", args={"file": kept.path},
-                    show_chars=folder.config.show_chars, caveats=notes, has_pages=found.pages is not None,
-                    by_code=kept.from_code)
+    source = Source(kind="file", tool="open_file", what="file", named="file",
+                    args={"file": kept.path, "version": kept.sha256}, show_chars=folder.config.show_chars,
+                    caveats=notes, has_pages=found.pages is not None, by_code=kept.from_code)
+    if kept.shared and ending in TEXT:  # as it stands, with its headings and lists: who writes on it keeps them
+        parts = (await asyncio.to_thread(folder.read, owner, kept.path)).decode("utf-8", "replace").split("\n\n")
+        return hold_text(ctx, source, {"file": kept.path}, parts, parts)
     if found.tables:
         return hold_tables(ctx, source, {"file": kept.path}, found.tables)
     if not found.passages:

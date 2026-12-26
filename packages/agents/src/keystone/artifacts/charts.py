@@ -14,7 +14,7 @@ from pydantic import Field
 
 from keystone.artifacts.kinds import ArtifactError, ArtifactSpec
 from keystone.artifacts.material import DRAWN_FROM, Column, Grid, Material
-from keystone.core.daynames import written
+from keystone.core.daynames import names_days, written
 from keystone.core.display import Display, as_moment
 from keystone.core.errors import KeystoneError
 from keystone.core.units import addable, comparable, is_number, split
@@ -125,7 +125,7 @@ def plan(spec: ChartSpec, material: Material) -> Chart:
         if any(not comparable(values[0].unit, v.unit) or v.unit != values[0].unit for v in values):
             raise ArtifactError("columns in different units have no axis in common", fix="make a chart for each")
         _series(chart, grid, label, values, _column(grid, keys[spec.by]) if spec.by else None, spec, material)
-        _fits(chart, label)
+        _fits(chart, label, material.display)
         _named_and_drawn(chart, spec, material)
         chart.signed = spec.form in ("bars", "columns") and len(chart.series) == 1 and values[0].signed
     if not grid.complete:
@@ -251,7 +251,7 @@ def _parts(chart: Chart, top: int | None, material: Material) -> None:
     chart.labels, chart.positions = [chart.value_name], None
 
 
-def _fits(chart: Chart, label: Column) -> None:
+def _fits(chart: Chart, label: Column, display: Display) -> None:
     """Whether the form suits what there is to draw."""
     count, form = len(chart.labels), chart.form
     drawn = [v for s in chart.series for v in s.values if v is not None]
@@ -262,7 +262,8 @@ def _fits(chart: Chart, label: Column) -> None:
     if len(drawn) < 2:
         raise ArtifactError("there is only one value to draw", fix="give the figure in words")
     if form == "line":
-        if chart.positions is None and not all(re.search(r"\d", text) for text in chart.labels):
+        if chart.positions is None and not names_days(chart.labels, display) and \
+                not all(re.search(r"\d", text) for text in chart.labels):
             raise ArtifactError(f"'{label.key}' has no order a line could follow", fix="draw bars")
         if count < 3:
             raise ArtifactError(f"a line needs three periods, there are {count}", fix="draw columns")

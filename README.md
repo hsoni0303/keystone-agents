@@ -12,13 +12,47 @@ It stands on [LangChain](https://docs.langchain.com/oss/python/langchain/overvie
 [Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview), and works with any LangChain chat model that
 calls tools, including one on your own machine.
 
-**Built and tested with open models only.** Development and testing used open models, mainly Qwen, and no Claude or GPT
-API. The defaults are tuned for my own use cases, so expect to adjust some of them for yours.
+**Built and tested with open models only.** Development and testing used open models and no Claude or GPT
+API: `qwen3.8-flash-next` for the agents, Qwen3-ASR to hear and Qwen3-TTS to speak
+([which model for what](documentation/models.md)). The defaults are tuned for my own use cases, so expect to adjust some of them for yours.
 
 > **Status: alpha.** Settings may still change. [Limits](#limits) says what is not proven yet.
 
-[Features](#features) · [Quick start](#quick-start) · [A team in YAML](#a-team-in-yaml) ·
+[See it](#see-it) · [Features](#features) · [Quick start](#quick-start) · [A team in YAML](#a-team-in-yaml) ·
 [Checked answers](#how-answers-are-checked) · [Examples](#examples) · [Documentation](documentation/README.md)
+
+## See it
+
+[![Play the film: 100 seconds of the travel desk at work](documentation/images/film.jpg)](https://github.com/hsoni0303/keystone-travel-demo/blob/main/docs/film.mp4)
+
+The film (1:40, with sound) was made in the running demo; only the waits are cut.
+
+![A question to the travel desk: the answer in the chat, and the table behind it on the board](documentation/images/chat.png)
+
+| To try it | |
+|---|---|
+| **[keystone-travel-demo](https://github.com/hsoni0303/keystone-travel-demo)** | The desk of a made-up travel agency: a whole project with almost everything on this page, and a tutorial that builds it step by step |
+| **[keystone-frontend](https://github.com/hsoni0303/keystone-frontend)** | The page in the picture. Give it your server's address and it shows what your project can do. Take all of it, or only the parts you want |
+
+## You have a platform already?
+
+Then you bring two things: an **MCP server** for your backend, and **prompts** that say what your people do.
+
+```yaml
+mcp:
+  backend: {url: "https://platform.example/mcp", trusted: true}
+agents:
+  desk:
+    kind: worker
+    description: Looks after customers - orders, deliveries, refunds.
+    prompt: You work at the service desk of a mail-order shop. Answer in two to four plain sentences.
+    mcp: {server: backend}
+entry: [desk]
+```
+
+`keystone serve` runs it, and [keystone-frontend](https://github.com/hsoni0303/keystone-frontend) is the page for it.
+Everything below is switched on in the same file, and an agent gets only the tools you name.
+[The tutorial](https://github.com/hsoni0303/keystone-travel-demo/blob/main/TUTORIAL.md) goes this way step by step.
 
 ## Features
 
@@ -40,7 +74,7 @@ Teams and checked answers are the core. Most of the rest is off until you switch
 
 | | |
 |---|---|
-| **[Artifacts](documentation/artifacts.md)** | Charts, [diagrams](documentation/diagrams.md), PDF and Word reports, Excel workbooks, slides, exports and [small web apps](documentation/apps.md) |
+| **[Artifacts](documentation/artifacts.md)** | Charts, [diagrams](documentation/diagrams.md), posters and other designs, PDF and Word reports, Excel workbooks, slides, exports and [small web apps](documentation/apps.md) |
 | **[Document search (RAG)](documentation/rag.md)** | Folders of PDF, Office, HTML and text files, searched by words and meaning, cited by document and page |
 | **[Tools](documentation/tools.md)** | Your Python functions, any LangChain tool, MCP servers, web search, and an MCP server made from your API |
 | **[Mail and calendar](documentation/connectors.md)** | Each person's own accounts. Agents read and draft; only the person sends |
@@ -197,13 +231,6 @@ They are in one repository, are installed separately and share the name `keyston
 | [`keystone-voice`](packages/voice/README.md) | Hears people, reads answers aloud, and holds live calls | core |
 | [`keystone-computer`](packages/computer/README.md) | A browser, a terminal and a screen for an agent, which its person can watch and take over | core |
 | [`keystone-agents`](packages/agents/README.md) | Agents, teams and everything else on this page | core, verify, computer; voice for calls and the server |
-
-Two more things go with them:
-
-- [`demo/`](demo/README.md) is a whole project: the office of a small festival, with tickets, stalls, volunteers and a
-  budget.
-- [keystone-frontend](https://github.com/hsoni0303/keystone-frontend) is a web app for the server. Take all of it, or
-  only the parts you want.
 
 ## Install only what you use
 

@@ -90,8 +90,9 @@ class VoiceConfig(Strict):
 
     stt: Hearing | None = Field(default=None, description="speech to text (none: nothing is heard)")
     tts: Speaking | None = Field(default=None, description="text to speech (none: nothing is read aloud)")
-    languages: list[str] = Field(default_factory=list, description=(
-        "languages people speak here, as codes: `[en, de]` (default: any the model knows)"))
+    languages: list[str] = Field(default_factory=lambda: ["en"], description=(
+        "languages people speak here, as codes: `[en, de]`. Only these are heard and spoken. `[]`: any the model "
+        "knows, which it then guesses from a word or two"))
     terms: list[str] = Field(default_factory=list, description=(
         "names and words the model should expect to hear, beside those of the pack's glossary"))
     answers: SpokenAnswers = Field(default_factory=SpokenAnswers, description="how a spoken question is answered")

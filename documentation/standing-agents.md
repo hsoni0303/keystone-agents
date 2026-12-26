@@ -29,6 +29,10 @@ keystone serve -p examples/library
 
 A person can also set one up without an agent, with `POST /standing`.
 
+An agent with `make_agent` as well sets up reminders and single jobs here. For something to be watched it makes [an agent of the person's](own-agents.md) in its place, which keeps the matter and can be asked about it.
+
+`standing.from_chat` says what happens with what a person asks for in a chat: `ask` (the default) waits for their yes, `allow` starts at once, `never` sets nothing up. What the agent thought of itself always waits.
+
 ## When it runs
 
 | `kind` | Settings | Runs |

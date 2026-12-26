@@ -26,6 +26,7 @@ M = TypeVar("M", bound=BaseModel)
 TABLE_ROWS = 50
 """Rows of a list that an answer shows; the text says how many there are."""
 ROWS_SHOWN, NOT_A_TABLE = phrase("{shown} of {total} rows shown."), phrase("[not a table: {}]")
+DETAILS = phrase("Details")
 PARTS = {"caveats": phrase("Caveats"), "next_steps": phrase("Next steps"), "not_covered": phrase("Not covered"),
          "scope": phrase("Scope"), "assumptions": phrase("Assumptions"), "not_mine": phrase("For another member"),
          "open_questions": phrase("Open questions")}
@@ -58,9 +59,19 @@ def qualify(obj: M, prefix: str) -> M:
     return type(obj).model_validate(qualify_data(obj.model_dump(), prefix)) if prefix else obj
 
 
-def table_markdown(table: TableRef, results: Results, display: Display, labels: Labels | None = None
-                   ) -> tuple[str, list[dict[str, Any]]]:
-    """A held list as a table, with the pack's headings and names for codes, and its rows as shown."""
+def written(rows: list[list[str]]) -> str:
+    """A table as it was written, its short rows filled up."""
+    wide = max((len(r) for r in rows), default=0)
+    if len(rows) < 2 or not wide:
+        return ""
+    lines = ["| " + " | ".join(in_cell(c) for c in [*r, *[""] * (wide - len(r))]) + " |" for r in rows]
+    return "\n".join([lines[0], "|" + "---|" * wide, *lines[1:]])
+
+
+def table_markdown(table: TableRef, results: Results, display: Display, labels: Labels | None = None,
+                   here: bool = False) -> tuple[str, list[dict[str, Any]]]:
+    """A held list as a table, with the pack's headings and names for codes, and its rows as shown. `here`: it stands
+    among the words."""
     found = resolve(table.ref, results)
     if found is None or not isinstance(found.value, list):
         return display.say(NOT_A_TABLE, table.ref), []
@@ -74,12 +85,16 @@ def table_markdown(table: TableRef, results: Results, display: Display, labels: 
         for col in columns:
             key = keys.get(col, col)
             value, unit = row.get(key), unit_of(found.result, [*found.path, i, key])
-            if value is None or is_number(value) or kind_of(unit) in TIME_KINDS:
+            if value is None or isinstance(value, bool) or is_number(value) or kind_of(unit) in TIME_KINDS:
                 cells[col] = figure(value, unit, display)
             else:
                 cells[col] = known[col].values.get(str(value), str(value)) if col in known else str(value)
         shown.append(cells)
-    head = f"**{render(table.title, results, display).text}**\n\n" if table.title else ""
+    title = render(table.title, results, display).text.strip("*_ ") if table.title else ""
+    if not here:
+        title = title or display.say(DETAILS)
+    mark = "**" if here else "*"  # a client with room beside the chat puts those in italics there
+    head = f"{mark}{title}{mark}\n\n" if title else ""
     heads = [(known[c].label if c in known else None) or c for c in columns]
     lines = ["| " + " | ".join(heads) + " |", "|" + "---|" * len(columns)]
     lines += ["| " + " | ".join(in_cell(r[c]) for c in columns) + " |" for r in shown]
@@ -125,9 +140,13 @@ def render_object(obj: BaseModel, results: Results, display: Display = DEFAULT_D
         return done.text
 
     def tables(refs: list[TableRef]) -> list[dict[str, Any]]:
-        done = [(t.title, *table_markdown(t, results, display, labels)) for t in refs]
-        parts.extend(markdown for _, markdown, _ in done)
-        return [{"title": title, "rows": rows} for title, _, rows in done]
+        shown = []
+        for ref in refs:
+            here = ref.in_chat or len(refs) == 1
+            markdown, rows = table_markdown(ref, results, display, labels, here)
+            parts.append(markdown)
+            shown.append({"title": ref.title, "rows": rows, "in_chat": here})
+        return shown
 
     parts: list[str] = []
     data: dict[str, Any] = {}
@@ -161,7 +180,9 @@ def _figures(figs: list[Figure], above: Iterable[str], text: Any, parts: list[st
 
 def _answer(obj: Answer, tables: Any, text: Any, parts: list[str], display: Display) -> dict[str, Any]:
     data: dict[str, Any] = {"summary": text(obj.summary)}
-    parts.append(data["summary"])
+    first, _, rest = data["summary"].partition("\n\n")
+    data["compared"] = [[text(cell) for cell in row] for row in obj.compared]
+    parts += [first, written(data["compared"]), rest]
     if obj.key_figures:
         data["key_figures"] = _figures(obj.key_figures, [obj.summary], text, parts)
     data["points"] = [text(p) for p in obj.points]

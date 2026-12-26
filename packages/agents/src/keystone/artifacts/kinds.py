@@ -59,11 +59,16 @@ class ArtifactSpec(Strict):
         return ()
 
 
-class WordedSpec(ArtifactSpec):
+class NotedSpec(ArtifactSpec):
+    """A spec with notes below what is made. A picture has no more words than these, its title and its labels."""
+
+    caveats: list[str] = Field(default_factory=list, description="what a reader must know about the data")
+
+
+class WordedSpec(NotedSpec):
     """A spec with words of the model's own: what they compare is stated for code to check."""
 
     claims: list[Claim] = Field(default_factory=list, description="Comparisons the words make, stated as structure")
-    caveats: list[str] = Field(default_factory=list, description="what a reader must know about the data")
 
 
 def file_name(title: str, ending: str, number: int | None = None) -> str:
@@ -84,6 +89,12 @@ class ArtifactKind:
     opt_in: ClassVar[bool] = False
     """Whether agents may make it only where the project names it under `artifacts.kinds`."""
 
+    in_chat: ClassVar[bool] = False
+    """Whether it stands in the chat among the words, as a picture does; the rest opens beside it."""
+
+    from_data: ClassVar[bool] = True
+    """Whether it is made from held results, so that one asked for without any is sent back."""
+
     def make(self, spec: Any, material: Material) -> Made:
         """Files from a checked spec. Runs on a thread of its own, one at a time."""
         raise NotImplementedError
@@ -92,6 +103,10 @@ class ArtifactKind:
         """What goes wrong when what is made is used, once the checks have nothing against its spec: `unmet` goes back
         to the writer, `open` with the file as a note."""
         return Grading()
+
+    async def finished(self, made: Made, spec: Any, material: Material) -> Made:
+        """What `make` gave, with the files that something outside this process makes of it."""
+        return made
 
 
 ARTIFACT_KINDS: Registry[type[ArtifactKind]] = registry("artifact kinds")
@@ -116,7 +131,7 @@ def fits(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
 
 def kinds_of(config: ArtifactsConfig) -> dict[str, ArtifactKind]:
     """The kinds agents may make, by name: the built-in and registered ones, and the project's own."""
-    for module in ("apps", "pictures", "reports", "slides", "tables"):
+    for module in ("apps", "designs", "pictures", "reports", "sketches", "slides", "tables"):
         importlib.import_module(f"keystone.artifacts.{module}")
     ours = {name: ARTIFACT_KINDS.get(name) for name in ARTIFACT_KINDS.names()}
     found = {name: kind() for name, kind in ours.items() if not kind.opt_in}

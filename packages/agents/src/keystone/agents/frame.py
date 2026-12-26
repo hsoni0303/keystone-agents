@@ -32,6 +32,7 @@ from keystone.core.state import (
     RESULTS,
     SENT,
     SETTLED,
+    SHUT_SITES,
     SKILLS_READ,
     STILL_OURS,
     by_agent,
@@ -48,7 +49,7 @@ WRITES = "_writes"
 """The service with every write the run began, and what it answered."""
 SHARED: dict[str, type] = {QUESTIONS: list, SETTLED: list, PLANS: dict, RESERVED: set, TOOL_CALLS: dict,
                            "_member_semaphores": dict, "reads": dict, PAGES_READ: list, SKILLS_READ: list,
-                           WRITES: dict, ELSEWHERE: dict, TOLD: list, SENT: list,
+                           SHUT_SITES: set, WRITES: dict, ELSEWHERE: dict, TOLD: list, SENT: list,
                            TEAMWORK: TeamWork, SLOW: SlowWork, PIECES: dict, AT_ONCE: set, STOPPABLE: dict}
 """Run-wide containers made at the top, so every member's copy of the services shares them."""
 

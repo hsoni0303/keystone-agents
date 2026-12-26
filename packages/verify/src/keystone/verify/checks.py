@@ -91,7 +91,7 @@ def references(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
                 issues.append(Issue("references", path, f"{{{ref}}} is a whole text, and all of it would stand here: "
                                                         "say in your own words what it says"))
         issues += [Issue("references", path, f"{m.group(0)} is an address, and a number belongs there: give the number "
-                                             "as it stands in that text, with its source in brackets: 12 trips "
+                                             "as it stands in that text, with its source in brackets: 12 orders "
                                              f"({m.group(0)})") for m in _AS_A_NUMBER.finditer(text)
                    if (found := resolve(m["ref"] or m["of"], ctx.results)) is not None and (
                        source_address(found) is not None or "://" in str(found.value))]
@@ -135,7 +135,7 @@ def _slot(slot: Figure | TableRef, path: str, ctx: CheckContext, *, want_list: b
     if not want_list and source_address(found) is not None:
         return [Issue("references", f"{path}.ref", f"{slot.ref} shows where a text can be read, not what it says: "
                       "leave this out, and give the value in your words as it stands in that text, with its source in "
-                      f"brackets: 12 trips ({slot.ref})")]
+                      f"brackets: 12 orders ({slot.ref})")]
     # a source's own words ("3.16 kg", its address), or a time or measure held as text ("19:30")
     quoted = isinstance(found.value, str) and (found.result.outside or (
         len(found.value) <= LONGEST_NAME and any(c.isdigit() for c in found.value)))

@@ -19,7 +19,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, field_validator
 
-from keystone.agents.closing import begun
+from keystone.agents.closing import begun, findings_at
 from keystone.agents.evidence import Due, Found, Ledger
 from keystone.agents.members import Team
 from keystone.agents.plans import in_plan
@@ -72,6 +72,8 @@ NOT_OPENED = ("Where `read` says so, nobody opened the page: only the lines a se
               "Take no more from it than those lines say.")
 LEFT = ("What stayed open was searched for in several ways: another search will hardly find it. Say in the answer that "
         "it was not found. Work out no figure the person did not ask for.")
+ONCE = ("This question had its research: the findings stand above. Write the answer from them now, and say what stayed "
+        "open. A single thing that is missing you can look up yourself.")
 NOT_BEGUN = "Not begun. The person read these questions and answered:"
 THEIR_WORD = "That is their latest word, and it counts over what they asked for before."
 SEARCHES = "one to three searches that may find it, as one types them into a search engine: names and key words"
@@ -281,6 +283,8 @@ def research_tool(spec: AgentSpec, team: Team, models: ModelProvider, knowledge:
 
     async def research(runtime: Runtime, **fields: Any) -> tuple[str, dict[str, Any]]:
         ctx = current(runtime)
+        if findings_at(messages_of(runtime)) is not None:
+            return refused(ONCE)
         brief = parse_fields(Brief, fields)
         if isinstance(brief, str):
             return refused(brief)
@@ -307,11 +311,12 @@ def research_tool(spec: AgentSpec, team: Team, models: ModelProvider, knowledge:
     where = [*(["the web"] if rules.web else []), *(f"'{name}'" for name in rules.knowledge),
              *([f"what {rules.member} can reach"] if rules.member else [])]
     return own_tool(research, schema=Brief, holds=True, description=(
-        "Look thoroughly into something that takes many sources: say what must be found out, as separate questions. "
-        "Begin with it, before any search of your own, which it would only repeat. "
+        "Minutes of work, for when the person asks for research, a report or a thorough look, or when an answer takes "
+        "many sources. Not for what a few searches of your own answer, such as a price, a fact, or which of two or "
+        "three things to choose. Say what must be found out, as separate questions, and begin with it: a search of "
+        "your own before would only repeat it. "
         f"Code looks into all of them in {', '.join(where)}, then into what is still open. You get statements with the "
-        "passages they stand in, where sources disagree and what was not found, and write the answer from that. For "
-        "something one or two lookups answer, look it up yourself."
+        "passages they stand in, where sources disagree and what was not found, and write the answer from that."
         + (f" What can't be found this way, so say so first where it matters: {rules.reach}" if rules.reach else "")))
 
 

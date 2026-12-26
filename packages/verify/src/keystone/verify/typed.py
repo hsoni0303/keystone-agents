@@ -16,7 +16,7 @@ from keystone.core.references import bare, resolve, strings, unresolved_reason
 from keystone.core.run import RunContext
 from keystone.core.state import person_words, project_words
 from keystone.verify.figures import cited_item
-from keystone.verify.numbers import given_numbers
+from keystone.verify.numbers import given_numbers, is_time
 
 DEFAULT_CONSTANTS = (0, 1, 2, 100, 1000, 1_000_000)
 Quoted = Annotated[str | list[str] | None, Field(description=(
@@ -47,5 +47,6 @@ def allowed_numbers(ctx: RunContext, messages: Iterable[Any], constants: Sequenc
         if not found.result.is_source:
             raise KeystoneError(f"{{{ref}}} was made by code a model wrote: it is no source for a number")
         for text in strings(cited_item(found.result.value, found.path)):
-            allowed |= given_numbers(text, ctx.display)
+            if not is_time(text):  # 15:45 is no 15 and no 45: it is cited itself
+                allowed |= given_numbers(text, ctx.display)
     return allowed

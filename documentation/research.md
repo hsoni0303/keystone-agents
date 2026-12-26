@@ -76,7 +76,7 @@ To have the finished answer compared with its sources as well, add `sources: tru
 
 `research.model` can be a smaller, quicker model than the agent's own: it reads and copies, while the agent's model writes. We have not measured how much is lost.
 
-**An end by code.** With the findings before it, a model likes to look everything up once more. `then` and `seconds` end that:
+**An end by code.** With the findings before it, a model likes to look everything up once more. So a question gets one research, and a second is refused. `then` and `seconds` end the rest:
 
 ```yaml
     research: {then: [calculate], seconds: 180}
@@ -86,7 +86,11 @@ After three quarters of `seconds` the looking stops, and what was found until th
 
 **A page that can't be opened** still counts, for the lines that the search service showed of it. The agent is told that nobody opened the page, and the finding says so in `read`. Sites under `web.fetch.blocked_sites` never count.
 
-**Pages the person can watch.** `research: {watched: true}` opens each page in the browser of the person's [computer](computer.md), one after the other. That is slower, but the person sees what is read. A page that asks for a human doesn't end there: the app gets `research.wants_person`, and the person has three minutes to take the computer (`POST /computer/hand` with `{"to": "person"}`), get through, and give it back. `{"to": "agent"}` without having taken it says no. They are asked for two sites at most, and never where nobody is there. Without a computer the pages are fetched as usual.
+**Only when the person asks for it.** An agent with `research:` has the step `research` among its [depths](bounds-and-aim.md): a client sends `forwardedProps: {"depth": "research"}` with a question, as a button "Deep research" does, and the agent then begins with its research. Without it the agent decides by itself. A step of your own with this name takes its place.
+
+**Pages the person can watch.** `research: {watched: true}` opens each page in the browser of the person's [computer](computer.md), one after the other. That is slower, but the person sees what is read. A page that asks for a human doesn't end there: the app gets `research.wants_person`, and the person has three minutes to take the computer (`POST /computer/hand` with `{"to": "person"}`), get through, and give it back. `{"to": "agent"}` without having taken it says no. They are asked for two sites at most, and never where nobody is there. Without a computer the pages are fetched as usual. `watched: needed` fetches every page first and opens the browser only for one that refuses a plain reader, lets it wait or shows it no more than a line or two, as pages do that are built by a script. There the person has one minute to take the computer, and each site is asked about once; the other pages are read meanwhile. A site that lets nobody in is left out at once, and no agent opens it again for this question, helpers included. Of a page that stays shut the lines count that the search showed.
+
+`fetch_page` does the same in every chat of a project with a browser: `web.fetch.in_browser: false` leaves it with the plain reader. Pages of one site are read one after the other, a second apart (`web.fetch.pause`): several at once look like an attack.
 
 [Limits](bounds-and-aim.md) on cost, calls and time hold here as everywhere: at a limit the agent writes the answer from what is there and says what was not looked into. Where nobody can be asked, as in a [standing agent](standing-agents.md), it goes ahead without showing the questions. So it does when another agent asked, in a thread it opened. An app can say for one question that it begins at once: `forwardedProps: {"go_ahead": true}`, or `ctx.services["go_ahead"] = True` in Python.
 
@@ -101,7 +105,8 @@ The question to the person carries `research`: the title, the questions with the
 | `research.round_ended` | a round ended | `round`, `evidence` (findings so far), `further` (questions asked next), `states` (each `question` with its `state`: `answered`, `partly` or `open`, and what is `missing`) |
 | `research.read` | a page was read | `url`, `title`, `result_id` |
 | `research.not_read` | a page could not be opened | `url`, `title`, `why`, `shown` (whether the lines of the search count instead) |
-| `research.wants_person` | only when `watched`: a page lets only a person in | `url`, `site`, `wants`, `seconds` |
+| `research.wants_person` | a page opened in the browser lets only a person in | `url`, `site`, `wants`, `seconds` |
+| `research.person_over` | they got through, said no, or their time was up | `site`, `through` |
 | `research.time_up` | its time was up before it was done | `title`, `seconds` |
 | `research.not_looked` | what is still open could not be judged | `error` |
 | `research.ended` | the agent has the evidence | `title`, `result`, `evidence`, `doubted` (statements left out), `asked` |

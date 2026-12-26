@@ -28,6 +28,7 @@ SAID = {
     "trouble": phrase("could not do its work"), "paused": phrase("it stopped and waits"),
     "send": phrase("is with you to send"), "confirm": phrase("waits for your yes"),
     "due": phrase("is due"), "connect": phrase("has to be connected again"),
+    "take": phrase("lets only a person in: take the computer"),
     "brief": phrase("is there"), "remind": phrase("still waits for your decision")}
 """What happened, or what the person has to do, in words (`Notice.what`, and `what` of `GET /waiting`, or its
 `kind.what` where that is said in words of its own)."""

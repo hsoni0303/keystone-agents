@@ -15,7 +15,8 @@ LONGEST = 1_000
 """Characters of a text field that says nothing else."""
 NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
 Applied = Literal["language", "timezone", "currency"]
-OURS = ("language", "timezone", "currency", "notify", "quiet_hours", "quiet_days")
+OURS = ("language", "timezone", "currency", "notify", "quiet_hours", "quiet_days", "captchas", "trusted_sites",
+        "closed_sites")
 
 
 class OwnField(Strict):

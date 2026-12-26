@@ -17,7 +17,7 @@ from keystone.storage.database import Storage, StorageError
 from keystone.storage.dues import Due, DuesHere, DueStore, LastingDues
 from keystone.storage.held import HeldRuns, Waiting
 from keystone.storage.improvements import ImprovementsHere, ImprovementStore, LastingImprovements, Proposed
-from keystone.storage.notes import LastingNotes, Note, NotesHere, NoteStore
+from keystone.storage.notes import Colour, LastingNotes, Note, NotesHere, NoteStore
 from keystone.storage.notices import LastingNotices, Notice, NoticesHere, NoticeStore
 from keystone.storage.orders import Order, Orders
 from keystone.storage.outbox import DraftsHere, DraftStore, LastingDrafts
@@ -52,6 +52,7 @@ __all__ = [
            "ChatAppsHere",
            "ChatStore",
            "ChatsHere",
+           "Colour",
            "ConnectionStore",
            "ConnectionsHere",
            "Day",

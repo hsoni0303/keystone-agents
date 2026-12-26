@@ -12,6 +12,7 @@ from ag_ui.core import RunAgentInput
 from fastapi import FastAPI
 from pydantic import BaseModel
 
+from keystone.channels.rules import lasting_chat
 from keystone.core.background import Background
 from keystone.core.errors import NotFoundError
 from keystone.core.events import Event
@@ -105,6 +106,38 @@ class Chats:
         await self.store.change(thread, title=title)
         await self.queues.add(thread, text, agent=agent, thread_id=thread_id, principal=principal, by_agent=by_agent,
                               incognito=incognito, depth=depth, id=uuid.uuid5(uuid.NAMESPACE_OID, thread).hex[:12])
+
+    async def lasting(self, principal: Principal, name: str) -> str:
+        """The id of the one chat of that name: a deleted one can't be opened again, so the next has a number."""
+        number = 1
+        while await self.store.deleted(thread_key(principal, lasting_chat(name, number))):
+            number += 1
+        return lasting_chat(name, number)
+
+    async def begin(self, principal: Principal, agent: str, title: str) -> bool:
+        """Open its lasting chat with an agent before anything is said there; False when it is there already."""
+        thread_id = await self.lasting(principal, agent)
+        thread = thread_key(principal, thread_id)
+        if await self.store.get(thread) is not None:
+            return False
+        return await self.store.open(Chat(thread=thread, owner=principal.hashed_id(), id=thread_id, agent=agent,
+                                          title=title), None) is not None
+
+    async def ask_there(self, principal: Principal, thread_id: str, title: str, agent: str, text: str, *,
+                        props: dict[str, Any], id: str) -> None:
+        """Ask it for an agent as the next question of a chat, once under this id; the chat is made if it is new. What
+        waits for the person there goes first."""
+        thread = thread_key(principal, thread_id)
+        chat = await self.store.open(Chat(thread=thread, owner=principal.hashed_id(), id=thread_id, agent=agent,
+                                          title=title), None)
+        if chat is None:
+            raise _gone()
+        latest = await self.runs.latest(thread)
+        if latest is None and title:
+            await self.store.change(thread, title=title)
+        await self.queues.add(thread, text, agent=agent, thread_id=thread_id, principal=principal, by_agent=True, id=id,
+                              incognito=chat.incognito, props=props,
+                              release=latest is None or latest.outcome != "waiting")
 
     async def refuse_deleted(self, principal: Principal, thread_id: str) -> None:
         if await self.store.deleted(thread_key(principal, thread_id)):

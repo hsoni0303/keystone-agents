@@ -1,5 +1,6 @@
 """How a figure put in by code fits the words around it. Whoever wrote them saw a reference and not its value: "down
-{p1.change}" must not read "down -1.2%", nor "{p1.share}%" "12%%", nor "Harbour {p1.branch}" "Harbour Harbour"."""
+{p1.change}" must not read "down -1.2%", nor "{p1.left} over budget" "-320 over budget", nor
+"{p1.share}%" "12%%", nor "Harbour {p1.branch}" "Harbour Harbour"."""
 
 from __future__ import annotations
 
@@ -21,12 +22,24 @@ _AND_ANOTHER = re.compile(r"(?!.*\b(?:up|rose|gained|grew|climbed|increased|to|f
                           re.IGNORECASE)
 """Between two figures of one fall: "fell {a} at Harbour and {b} at Hill"."""
 _FROM_HIGH = re.compile(r"\s+from(?=\s+(?:its|the|their|a|an)\s+(?:[\w-]+\s+){0,2}(?:high|peak|record)\b)")
+_REST = re.compile(r"(?:^|_)(?:left|remaining|remainder|rest|balance|available|headroom|spare)(?:_|$)", re.IGNORECASE)
+"""Fields that are below zero when too much was used."""
+_OVER = re.compile(r"\s+(?:over|above|beyond|past)(?=\s*(?:[.,;:!?)]|$)|\s+(?:what|budget|plan)\b"
+                   r"|\s+(?:[\w-]+\s+){1,3}(?:budget|plan|line|limit|allowance|ceiling|cap)\b)|\s+(?:short|too much)\b",
+                   re.IGNORECASE)
+_OVER_BY = re.compile(r"\b(?:over(?:spent|run|drawn)?|exceed(?:s|ed|ing)?|short)\b[^.;:!?\n]{0,40}\bby\s+[*_(]*$",
+                      re.IGNORECASE)
 _PERCENT = re.compile(r"\s?(?:%|per\s?cent\b)", re.IGNORECASE)
 
 
 def rises(before: str) -> bool:
     """Whether the words before a figure say that something went up by it."""
     return _RISES.search(before) is not None
+
+
+def _is_rest(found: Resolved) -> bool:
+    names = [token for token in found.path if isinstance(token, str)]
+    return bool(names) and _REST.search(names[-1]) is not None
 
 
 class Wording:
@@ -49,6 +62,8 @@ class Wording:
             if _FALLS.search(text) or fell_too:
                 shown = shown.replace("-", "", 1)
                 self._fell_at = len(text) + len(shown)
+            elif _is_rest(found) and (_OVER.match(after) or _OVER_BY.search(text)):
+                shown = shown.replace("-", "", 1)  # 320 over budget, where -320 is left
             elif (high := _FROM_HIGH.match(after)) is not None:
                 shown, used = f"{shown.replace('-', '', 1)} below", high.end()
         if text[-1:] in CURRENCY_SIGNS and shown.lstrip("-").startswith(text[-1]):

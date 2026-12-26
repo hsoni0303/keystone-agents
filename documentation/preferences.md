@@ -25,7 +25,8 @@ A field has a `type` (`text`, `number`, `yes_no`, `choice`, `choices`), `options
 your app only.
 
 **No amount is converted.** A currency says how the person thinks, not what the data is in: an amount keeps the currency
-it was read in, and the agent needs a rate it holds to give another. What counts as today stays the project's
+it was read in, and the agent needs a rate it holds to give another. Agents are told the time of the question in the person's zone.
+What counts as today stays the project's
 (`calendar.yaml`), so that two people who ask for "this month" get the same figures.
 
 ## Use it
@@ -35,6 +36,8 @@ it was read in, and the agent needs a rate it holds to give another. What counts
 | `GET /preferences` | every setting: type, options, default, value, whether the person set it, whether it changes answers |
 | `PATCH /preferences` | `{"values": {"language": "nl", "branch": null}}`; null goes back to the default. All or nothing |
 | `DELETE /preferences` | everything back to its default |
+
+With `computer: {own_choices: true}` a person also sets how their agents may use the browser: [captchas](computer.md#captchas), `trusted_sites` and `closed_sites`.
 
 What a person set and no longer fits, because the project changed, counts as not set.
 

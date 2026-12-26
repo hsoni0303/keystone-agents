@@ -198,7 +198,7 @@ def _workspace_routes(app: FastAPI, keystone: Keystone, chats: Chats, reach: Rea
         keystone.service("look_back", LookBack)
     chores = [share_routes(app, keystone, chats), notice_routes(app, keystone, chats), timetable]
     brief_routes(app, keystone, waits)
-    own_agent_routes(app, keystone, chats)
+    own_agent_routes(app, keystone, chats, starts)
     return chores
 
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
 
@@ -14,14 +14,14 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
 from keystone.channels.rules import ChannelError, opened_by_agent
-from keystone.channels.work import Work
+from keystone.channels.work import Talk, Work
 from keystone.context.recall import said_in
 from keystone.core.display import moment
 from keystone.core.errors import KeystoneError
 from keystone.core.finding import has, words_in
 from keystone.core.holding import hold, refused, view_of
 from keystone.core.question import NO_SAID, YES_SAID, agreed, without_yes
-from keystone.core.references import resolve
+from keystone.core.references import Resolved, resolve
 from keystone.core.results import Result, utcnow
 from keystone.core.run import RunContext, current
 from keystone.core.state import person_words
@@ -33,6 +33,10 @@ from keystone.verify.given import given_along
 if TYPE_CHECKING:
     from keystone.channels.book import Channels
 
+BEFORE = "work_before"
+"""The service with the work whose results this piece needs, each with its answer (`Threads.answer`) or None."""
+HANDED_IN = ("The work before this one has ended and handed in what follows. Build on it: use its figures by their "
+             "references, and don't read again what stands there.")
 THERE = "work_there"
 """The service with the work that agents of this person have, as it stood when the question came."""
 LATELY, MOST_SHOWN = timedelta(days=7), 8
@@ -40,7 +44,8 @@ MOST_READ, LONGEST_ANSWER, LONGEST_NEWS = 3, 6_000, 800
 """How many ended pieces are read without being named, and how much of each answer, and of each piece of news."""
 SAID_CHARS = 8_000
 HOUR = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
-STANDS: Final = {"queued": "waits its turn", "working": "at work", "finished": "finished", "failed": "failed",
+STANDS: Final = {"queued": "waits its turn", "held": "waits for other work, which waits for the person",
+          "working": "at work", "finished": "finished", "failed": "failed",
                  "waiting": "waits for the person's answer in its chat", "cancelled": "was stopped", "over": "ended"}
 Change = Literal["stop", "resume", "change", "delete"]
 GO_ON = phrase("Go on with this.")
@@ -76,8 +81,19 @@ def work_there(ctx: RunContext, question: str, state: dict[str, Any]) -> str | N
         f"- “{w.title}” ({w.agent}): {STANDS[w.state]}" for w in lately)])
 
 
+def handed_in(ctx: RunContext, question: str, state: dict[str, Any]) -> str | None:
+    """What stands after the question of a piece of work that others came before: what those found (a context
+    provider)."""
+    before: list[tuple[Work, tuple[RunContext, dict[str, Any]] | None]] = ctx.service(BEFORE) or []
+    if not before or ctx.frame.depth > 0:
+        return None
+    return "\n".join([HANDED_IN, *(
+        f"“{work.title}”: there is no result, it {STANDS[work.state]}. Say what is missing." if found is None
+        else f"“{work.title}”:\n{view_of(ctx, held_answer(ctx, work, *found))[0]}" for work, found in before)])
+
+
 def _name(thing: Any) -> str:
-    return str(thing.title if isinstance(thing, Work) else thing.name)
+    return str(thing.title if isinstance(thing, Work | Talk) else thing.name)
 
 
 def _called[T](name: str, things: Sequence[T]) -> list[T]:
@@ -87,7 +103,7 @@ def _called[T](name: str, things: Sequence[T]) -> list[T]:
         t for t in things if words and has(words_in(_name(t)), words)]
 
 
-def _one[T](name: str, things: Sequence[T], *, first: Sequence[T] = (), fix: str = "") -> T:
+def one_of[T](name: str, things: Sequence[T], *, first: Sequence[T] = (), fix: str = "") -> T:
     """The one thing of that name; `first`: where to look for it before."""
     found = _called(name, first) or _called(name, things)
     if len(found) == 1:
@@ -102,18 +118,33 @@ def _outside(ctx: RunContext, refs: Sequence[str]) -> bool:
     return any(f.result.outside for ref in refs if (f := resolve(ref, ctx.results)) is not None)
 
 
+def figures_at(refs: Sequence[str], there: RunContext) -> list[Resolved]:
+    """The figures at these places of what a run holds."""
+    return [f for ref in refs if (f := resolve(ref, there.results)) is not None and f.is_figure][:SMALL_ROWS]
+
+
+def answer_in(final: Mapping[str, Any]) -> str:
+    """What the record of an answer says."""
+    return said_in({"answer": final.get("object") or final.get("text"), "text": final.get("text")})
+
+
 async def _held(ctx: RunContext, channels: Channels, work: Work) -> Result:
-    """The result of a piece of work, held here: its answer, and the figures in it with their units."""
-    there, final = await channels.at_work().answer(ctx.principal, work)
+    return held_answer(ctx, work, *await channels.at_work().answer(ctx.principal, work))
+
+
+def held_answer(ctx: RunContext, work: Work | Talk, there: RunContext, final: dict[str, Any], *,
+                source: str = "work_status") -> Result:
+    """What came of a piece of work or of a chat, held here: its answer, and the figures in it with their units.
+    `there`, `final`: what `Threads.answer` gives."""
     refs = list(final.get("figures") or {})
-    found = [f for ref in refs if (f := resolve(ref, there.results)) is not None and f.is_figure][:SMALL_ROWS]
+    found = figures_at(refs, there)
     figures = [{"what": f.meaning or f.ref.rpartition(".")[2], "value": f.value} for f in found]
     read = min((f.result.measured_at for f in found if f.result.measured_at), default=None)
-    text = said_in({"answer": final.get("object") or final.get("text"), "text": final.get("text")})
+    text = answer_in(final)
     value = {"title": work.title, "stands": STANDS[work.state], "answer": shortened(text, LONGEST_ANSWER),
              **({"figures": figures} if figures else {})}
     said = [f"its figures were read {moment(read, 'datetime', ctx.display)}"] if read is not None else []
-    return hold(ctx, value, source="work_status", args={"thread": work.id}, lists={}, caveats=said,
+    return hold(ctx, value, source=source, args={"thread": work.id}, lists={}, caveats=said,
                 units={f"figures[{n}].value": f.unit for n, f in enumerate(found) if f.unit},
                 outside=_outside(there, refs))
 
@@ -148,7 +179,7 @@ def _work_status(channels: Channels) -> BaseTool:
         ctx = current(runtime)
         try:
             works = seen_from(ctx, await channels.work(ctx.principal))
-            read = [_one(name, works, fix="Call it without names to see everything") for name in names]
+            read = [one_of(name, works, fix="Call it without names to see everything") for name in names]
             shown = [] if names else [view_of(ctx, hold(ctx, await _overview(ctx, channels, works), lists={},
                                                         source="work_status"))]
             since = utcnow() - LATELY
@@ -183,7 +214,7 @@ def _follow_up(channels: Channels) -> BaseTool:
             threads = channels.at_work()
             if opened_by_agent(ctx):
                 raise ChannelError("this chat was opened by an agent: it can't direct others", fix="do the work here")
-            work = _one(name, seen_from(ctx, await channels.work(ctx.principal)),
+            work = one_of(name, seen_from(ctx, await channels.work(ctx.principal)),
                         fix="For something new open a new chat")
             if work.state == "waiting":
                 return refused(f"Nothing was sent: “{work.title}” waits for the person's answer in its own chat. "
@@ -262,7 +293,7 @@ class _Changing:
             "resume": lambda t: t.state in ("cancelled", "failed", "paused"),
             "change": lambda t: not isinstance(t, Work), "delete": lambda t: True}
         there = [*works, *jobs]
-        found = _one(asked.name, there, first=[t for t in there if fits[asked.change](t)])
+        found = one_of(asked.name, there, first=[t for t in there if fits[asked.change](t)])
         return self._work(asked, found) if isinstance(found, Work) else self._job(asked, found)
 
     def _work(self, asked: Asked, work: Work) -> _Step:
@@ -286,6 +317,8 @@ class _Changing:
 
     def _job(self, asked: Asked, job: Any) -> _Step:
         standing, person, name = self.standing, self.person, job.name
+        if asked.change == "stop" and job.state == "proposed":
+            return _Step(_nothing, f"“{name}” does not run yet: it waits for the person's yes.")
         if asked.change == "stop":
             return _Step(lambda: standing.pause(person, job.id), f"“{name}” is paused.")
         if asked.change == "resume":

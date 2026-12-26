@@ -21,9 +21,10 @@ from keystone.verify.render import data_as_of
 from keystone.verify.schemas import Answer, Claim, TableRef
 from keystone.verify.verifier import verify
 
-UNITS = {"change": "percent", "share": "percent", "fines": "money:USD", "wait": "days", "from_high": "percent"}
+UNITS = {"change": "percent", "share": "percent", "fines": "money:USD", "wait": "days", "from_high": "percent",
+         "left": "money:EUR"}
 ROW = {"branch": "Harbour", "change": -1.2, "share": 12.0, "fines": -30.0, "wait": 20, "from_high": -4.0,
-       "day": "2026-12-24"}
+       "left": -320.0, "day": "2026-12-24"}
 
 
 def held() -> RunContext:
@@ -39,6 +40,11 @@ def held() -> RunContext:
     ("fell from {p1.change} to {p1.hill}", "fell from -1.2% to -3.4%"),
     ("down {p1.change}, and the hill is at {p1.hill}", "down 1.2%, and the hill is at -3.4%"),
     ("{p1.from_high} from its yearly high", "4% below its yearly high"),
+    ("{p1.left} over what was planned", "€320 over what was planned"), ("goes {p1.left} beyond that line",
+                                                                       "goes €320 beyond that line"),
+    ("already {p1.left} over.", "already €320 over."), ("over the plan by {p1.left}", "over the plan by €320"),
+    ("{p1.left} is left", "-€320 is left"), ("{p1.left} over the week", "-€320 over the week"),
+    ("{p1.change} above the limit", "-1.2% above the limit"),
     ("{p1.share}% of them", "12% of them"), ("{p1.wait} days", "20 days"), ("${p1.fines}", "-$30"),
     ("Harbour {p1.branch} is open", "Harbour is open"), ("Harbour ({p1.branch})", "Harbour"),
     ("the 24 December count ({p1.day})", "the 24 December count"),

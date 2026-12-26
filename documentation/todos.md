@@ -53,6 +53,7 @@ The client hears of changes by an agent as `keystone.todo.added`, `keystone.todo
 | `standing` | `confirm` a standing agent that was proposed |
 | `todo` | `accept` a suggestion, `check` a report, or `due`: its day has come |
 | `draft` | `send` a drafted mail or event, or `check` whether one went out |
+| `computer` | `take` the computer: a page lets only a person in. `id` is the chat, `title` the site |
 | `account` | `connect` an account again that doesn't let the agents in any more; `detail` says why |
 
 Nothing is stored for this list. Each entry is read from where it lives, so it is gone once the person has dealt with it there. It looks through the last 200 chats.

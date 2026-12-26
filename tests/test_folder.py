@@ -28,7 +28,7 @@ from keystone.server.config import ServerConfig
 ANA, BEN = Principal(user_id="ana"), Principal(user_id="ben")
 OWNER = ANA.hashed_id()
 READ_AT = datetime(2026, 5, 4, 9, tzinfo=UTC)
-FOLDER_TOOLS = ["save_data", "save_text", "open_file", "list_files"]
+FOLDER_TOOLS = ["save_data", "save_text", "change_text", "open_file", "list_files"]
 
 
 def loans() -> dict[str, Any]:
@@ -109,6 +109,71 @@ async def test_a_file_has_one_writer(tmp_path: Path) -> None:
     assert [k.by for k in await folder.list(ANA)] == ["clerk"]
     assert (await folder.put(ANA, "loans.csv", b"a,b\n")).by is None  # the person may
     assert folder.result(OWNER, "loans.csv") is None
+
+
+async def test_a_shared_text_is_written_by_both_but_never_unread(tmp_path: Path) -> None:
+    told: list[str] = []
+
+    def look(messages: list[Any]) -> Any:
+        told.append(str(messages[-1].content))
+        return call("open_file", file="plan.md")
+
+    def write() -> Any:
+        return call("save_text", file="plan.md", text="# Plan\nPaint the hall, then the stairs.")
+
+    def again(messages: list[Any]) -> Any:
+        told.append(str(messages[-1].content))
+        return write()
+
+    keystone, folder = library(tmp_path, write(), look, again, "Done.", write(), "Done.")
+    await folder.put(ANA, "plan.md", b"# Plan\nPaint the hall.", shared=True, thread="u1.one")
+    await keystone.ask("Add the stairs", agent="clerk", user=ANA, thread_id="one")
+    assert "you haven't read it as it is now" in told[0]
+    assert "# Plan" in told[1]
+    [plan] = await folder.list(ANA)
+    assert (plan.by, plan.shared, plan.thread, plan.from_outside) == ("clerk", True, "u1.one", True)
+    assert b"stairs" in folder.read(OWNER, "plan.md")
+    await folder.put(ANA, "plan.md", b"# Plan\nNo paint at all.", shared=True, thread="u1.one")
+    await keystone.ask("And again", agent="clerk", user=ANA, thread_id="one")
+    assert folder.read(OWNER, "plan.md") == b"# Plan\nNo paint at all."
+
+
+async def test_a_passage_is_changed_and_the_rest_stays_with_its_figures(tmp_path: Path) -> None:
+    told: list[str] = []
+    page = "# Plan\n\n| Day | Seats |\n|---|---|\n| Monday | 2,016 |\n\nPaint the hall."
+
+    def change(messages: list[Any], **to: str) -> Any:
+        told.append(str(messages[-1].content))
+        return call("change_text", file="plan.md", changes=[to])
+
+    keystone, folder = library(
+        tmp_path, call("change_text", file="plan.md", changes=[{"old": "", "new": "Unread."}]),
+        call("open_file", file="plan.md"),
+        lambda m: change(m, old="Paint the hall.", new="Paint the hall. There are 2,016 seats."),
+        lambda m: change(m, old="Paint the hall. There", new="There will be 73 guests. There"),
+        lambda m: change(m, old="a", new="b"), lambda m: change(m, old="", new="Done by Ana."),
+        lambda m: told.append(str(m[-1].content)) or "Done.")
+    await folder.put(ANA, "plan.md", page.encode(), shared=True, thread="one")
+    await keystone.ask("Change it", agent="clerk", user=ANA, thread_id="one")
+    assert "is changed" in told[1]
+    assert "73 is not the person's own number" in told[2]
+    assert "stands there" in told[3]
+    assert "is changed" in told[4]
+    assert folder.read(OWNER, "plan.md").decode() == f"{page} There are 2,016 seats.\n\nDone by Ana.\n"
+
+
+async def test_a_file_is_shown_without_its_program(tmp_path: Path) -> None:
+    keystone, folder = library(tmp_path)
+    await folder.put(ANA, "loans.csv", b"Branch,Loans\nNorth,1204\nSouth,980\n")
+    await folder.put(ANA, "a.bin", b"\0\1")
+    app = create_app(keystone, ServerConfig.model_validate({"title_model": "off"}))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://t",
+                                 headers={"x-keystone-user": "ana"}) as client:
+        [table] = (await client.get("/folder/loans.csv?preview=true")).json()["tables"]
+        assert (table["columns"], table["rows"], table["total"]) == (
+            ["branch", "loans"], [["North", "1,204"], ["South", "980"]], 2)
+        assert (await client.get("/folder/a.bin?preview=true")).status_code == 422
+        assert (await client.get("/folder/loans.csv")).content.startswith(b"Branch")
 
 
 async def test_a_typed_figure_gets_into_no_file(tmp_path: Path) -> None:

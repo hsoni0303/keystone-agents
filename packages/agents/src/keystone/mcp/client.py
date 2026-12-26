@@ -135,7 +135,10 @@ def _only_reads(name: str, metadata: dict[str, Any], config: McpServerConfig) ->
     """Whether a tool may run without approval: the project says so, or a trusted server does."""
     if any(fnmatchcase(name, pattern) for pattern in config.reads):
         return True
-    return config.trusted and (metadata.get("readOnlyHint") is True or has_facts(metadata.get("_meta")))
+    if not config.trusted:
+        return False
+    meta = metadata.get("_meta")
+    return facts_from(meta).risk != "write" if has_facts(meta) else metadata.get("readOnlyHint") is True
 
 
 def _lists(view: View, facts: ToolFacts) -> dict[str, ListInfo]:
