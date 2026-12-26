@@ -254,22 +254,14 @@ only in the checkout.
 [Getting started](documentation/getting-started.md#install) lists every extra.
 
 ## Limits
-
-- **A checked figure can still answer the wrong question.** An agent might take last year's loans when you asked for
-  this year's, or revenue when you asked for profit.
 - **Not every comparison is caught.** Code checks the comparisons a model states as claims. One it only makes in words
   is asked about once, is recognised in English only, and can go out without a doubt. Answers in plain text
   (`report="text"`, as in the quick start) have no place to state claims.
 - **Not tested with Claude, GPT or other closed models.** They can be connected through LangChain, but prompts and
   settings were tuned on open ones. `provider: openai` in the examples means a server with an OpenAI-compatible API,
   not OpenAI itself.
-- **Not tried with real accounts yet:** Gmail, Google Calendar, Microsoft 365, Telegram and Langfuse.
 - **No web page is in these packages.** The server speaks AG-UI: use
   [keystone-frontend](https://github.com/hsoni0303/keystone-frontend), or a front end of yours.
-- **The automated tests cover part of the code:** the arithmetic, the number checks, reading files and tables, making
-  files, approvals, teams, chat apps, mail, standing agents, memory, and picking up background work after a crash. They
-  call no model, and use no real mailbox, database, container or browser. To check an example's evaluation cases, also without
-  a model:
 
   ```bash
   pip install -e "packages/agents[artifacts]"
