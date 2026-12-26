@@ -44,6 +44,10 @@ _CLOCK = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 _LIMIT = re.compile(r"-?\d+(?:\.\d+)?\s?%?")
 
 
+_RANKS = ("second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
+_RANK = re.compile(rf"\b({'|'.join(_RANKS)})[- ](?:\w+est|most|least)\b", re.IGNORECASE)
+
+
 class Unclear(ValueError):
     """Why a claim can't be executed as it is stated."""
 
@@ -193,6 +197,8 @@ def _ranking(claim: Claim, results: Results) -> str | None:
     if any((c.over, c.row) in left_out for c in named):
         raise Unclear("a row can't be both ranked and left out")
     _one_unit((c.unit for c in population), f"the rows of {' and '.join(map(braced, lists))}")
+    if len(named) == 1 and (rank := _RANK.search(claim.says)):
+        return _ranked(named[0], population, _RANKS.index(rank[1].lower()) + 2, claim.relation, results)
     top = sorted(population, key=lambda c: -c.value if high else c.value)[:len(named)]
     edge = top[-1].value
     outside = [c for c in named if not equal(c.value, edge) and (c.value < edge) == high]
@@ -203,6 +209,15 @@ def _ranking(claim: Claim, results: Results) -> str | None:
             + ", ".join(_said(c.held, results) for c in top)
     return f"{', '.join(_said(c.held, results) for c in outside)} is not among {holds}" if outside else \
         f"the figures are not in that order. In order they are {holds}"
+
+
+def _ranked(one: Cell, population: list[Cell], rank: int, relation: str | None, results: Results) -> str | None:
+    """"The second cheapest": as many are before it as the word says, or as many different values."""
+    before = [c.value for c in population
+              if not equal(c.value, one.value) and (c.value > one.value) == (relation == "highest")]
+    if rank - 1 in (len(before), len(set(before))):
+        return None
+    return f"{_said(one.held, results)} is not that: {len(before)} others come before it"
 
 
 def _two(claim: Claim, results: Results, what: str) -> tuple[Side, Side]:

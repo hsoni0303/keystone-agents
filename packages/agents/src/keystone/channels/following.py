@@ -7,8 +7,9 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
+from zoneinfo import ZoneInfo
 
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
@@ -16,10 +17,12 @@ from pydantic import BaseModel, Field
 from keystone.channels.rules import ChannelError, opened_by_agent
 from keystone.channels.work import Talk, Work
 from keystone.context.recall import said_in
+from keystone.core.dates import weekday_and_day
 from keystone.core.display import moment
 from keystone.core.errors import KeystoneError
 from keystone.core.finding import has, words_in
 from keystone.core.holding import hold, refused, view_of
+from keystone.core.pack import calendar_of
 from keystone.core.question import NO_SAID, YES_SAID, agreed, without_yes
 from keystone.core.references import Resolved, resolve
 from keystone.core.results import Result, utcnow
@@ -28,6 +31,7 @@ from keystone.core.state import person_words
 from keystone.core.tooling import Runtime, messages_of, own_tool
 from keystone.core.views import SMALL_ROWS, shortened
 from keystone.core.words import phrase
+from keystone.tools.period import day_of
 from keystone.verify.given import given_along
 
 if TYPE_CHECKING:
@@ -57,9 +61,12 @@ Shown = tuple[str, dict[str, Any]]
 class Asked(BaseModel):
     name: str = Field(description="its name, or the words of it that the person used")
     change: Change = Field(description=(
-        "stop: work ends, a job is paused; resume: go on with it; change: a job's time of day or depth; delete"))
+        "stop: work ends, a job is paused; resume: go on with it; change: a job's time of day, depth or name; delete"))
     at: list[str] = Field(default_factory=list, description="change: the new times of day, as 09:00")
     depth: str | None = Field(default=None, description="change: how deep it is to work from now on")
+    until: str | None = Field(default=None, description=(
+        "stop, for a job: the day from which it goes on by itself, as monday or 2027-03-01"))
+    new_name: str | None = Field(default=None, max_length=80, description="change: what it is to be called")
 
 
 def following_tools(channels: Channels) -> list[BaseTool]:
@@ -320,7 +327,9 @@ class _Changing:
         if asked.change == "stop" and job.state == "proposed":
             return _Step(_nothing, f"“{name}” does not run yet: it waits for the person's yes.")
         if asked.change == "stop":
-            return _Step(lambda: standing.pause(person, job.id), f"“{name}” is paused.")
+            until = self._until(asked.until) if asked.until else None
+            said = f" until {weekday_and_day(until, self.ctx.display)}: it goes on by itself then" if until else ""
+            return _Step(lambda: standing.pause(person, job.id, until=until), f"“{name}” is paused{said}.")
         if asked.change == "resume":
             return _Step(lambda: standing.resume(person, job.id), f"“{name}” runs again: {standing.words(job)}.")
         if asked.change == "delete":
@@ -329,6 +338,13 @@ class _Changing:
         changes, how = self._changes(asked, job)
         return _Step(lambda: standing.edit(person, job.id, changes), f"“{name}” is changed: {how}.",
                      self.ctx.display.say(TO_CHANGE, name=name, how=how))
+
+    def _until(self, words: str) -> datetime:
+        zone = ZoneInfo(self.ctx.principal.timezone or calendar_of(self.ctx.pack).timezone)
+        today = utcnow().astimezone(zone).date()
+        if (day := day_of(words, today, calendar_of(self.ctx.pack))) <= today:
+            raise ChannelError(f"{day.isoformat()} is not to come", fix="give a later day")
+        return datetime(day.year, day.month, day.day, tzinfo=zone)
 
     def _changes(self, asked: Asked, job: Any) -> tuple[dict[str, Any], str]:
         """What `Standing.edit` is to change, and the same as the person reads it."""
@@ -343,8 +359,11 @@ class _Changing:
             times = [t.strip().zfill(5) for t in asked.at]
             changes["trigger"] = {**job.trigger, "schedule": {**schedule, "at": times}}
             how.insert(0, self.ctx.display.say(AT, times=", ".join(times)))
+        if asked.new_name and asked.new_name.strip():
+            changes["name"] = asked.new_name.strip()
+            how.append(f"“{changes['name']}”")
         if not changes:
-            raise ChannelError("say in `at` or `depth` what is to change", fix=(
+            raise ChannelError("say in `at`, `depth` or `new_name` what is to change", fix=(
                 "for another task propose a new job and delete this one"))
         return changes, ", ".join(how)
 

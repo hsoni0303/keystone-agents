@@ -56,7 +56,7 @@ artifacts:
     design: {enabled: true}
 ```
 
-"Make a poster for the summer party." A writer drafts each sheet as HTML and CSS, up to twelve, in one of ten sizes: paper (`a4`, `a4_wide`, `a3`, `letter`), social posts (`square`, `story`), `wide`, `card`, `phone` and `website`. A browser in a container without a network draws them as pictures and one PDF. What it can't show properly goes back to the writer: words that run out of the sheet, are cut off by a box, or are too small to be read.
+"Make a poster for the summer party." A writer drafts each sheet as HTML and CSS, up to twelve, in one of ten sizes: paper (`a4`, `a4_wide`, `a3`, `letter`), social posts (`square`, `story`), `wide`, `card`, `phone` and `website`. A browser in a container without a network draws them as pictures and one PDF. What it can't show properly goes back to the writer: words that run out of the sheet, are cut off by a box, are too small to be read, or hardly stand out from what is behind them.
 
 A design needs no held data. A figure in it is cited or is the person's own, as everywhere. Its pictures are drawn shapes: it can't take photos or load any. It is a picture of a website or an app, and does nothing: to use one, ask for a [small web app](apps.md).
 

@@ -24,7 +24,7 @@ from keystone.verify.verifier import verify
 UNITS = {"change": "percent", "share": "percent", "fines": "money:USD", "wait": "days", "from_high": "percent",
          "left": "money:EUR"}
 ROW = {"branch": "Harbour", "change": -1.2, "share": 12.0, "fines": -30.0, "wait": 20, "from_high": -4.0,
-       "left": -320.0, "day": "2026-12-24"}
+       "left": -320.0, "day": "2026-12-24", "fits": False, "late": -76}
 
 
 def held() -> RunContext:
@@ -45,9 +45,13 @@ def held() -> RunContext:
     ("already {p1.left} over.", "already €320 over."), ("over the plan by {p1.left}", "over the plan by €320"),
     ("{p1.left} is left", "-€320 is left"), ("{p1.left} over the week", "-€320 over the week"),
     ("{p1.change} above the limit", "-1.2% above the limit"),
+    ("about {p1.change} below the average", "about 1.2% below the average"),
+    ("The trip is {p1.late} days off", "The trip is 76 days off"), ("{p1.late} days", "-76 days"),
+    ("{p1.change} cheaper than before", "1.2% cheaper than before"),
     ("{p1.share}% of them", "12% of them"), ("{p1.wait} days", "20 days"), ("${p1.fines}", "-$30"),
     ("Harbour {p1.branch} is open", "Harbour is open"), ("Harbour ({p1.branch})", "Harbour"),
     ("the 24 December count ({p1.day})", "the 24 December count"),
+    ("Too few seats ({p1.fits}).", "Too few seats."), ("Fits: {p1.fits}", "Fits: no"),
     ("the 23 December count ({p1.day})", "the 23 December count (2026-12-24)")])
 def test_a_figure_fits_its_words(written: str, reads: str) -> None:
     assert render(written, held().results).text == reads
@@ -181,3 +185,16 @@ def test_a_count_of_yes_and_no_is_told_what_to_write() -> None:
                                                        rows="{p1.rows.insured}", rows_are="less")])
     [found] = verify(answer, CheckContext(results=ctx.results), {"claims": "send_back"}).refused
     assert "insured is yes in 2 rows and no in 1: write `rows_are`: same" in found.message
+
+
+@pytest.mark.parametrize(("written", "reads"), [
+    ("Buy it early ({e1.rows[0].says}).", "Buy it early (https://town.example/tickets)."),
+    ("{e1.rows[0].says}", "Tickets sell out. https://town.example/tickets"),
+    ("Buy it early ({w1.passages[0]}).", "Buy it early (https://town.example/tickets).")])
+def test_a_finding_that_is_cited_names_its_own_source(written: str, reads: str) -> None:
+    ctx = RunContext()
+    hold(ctx, {"url": "https://town.example/tickets", "passages": [{"text": "They sell out in May.", "n": 1}]},
+         kind="web", source="fetch_page", outside=True)
+    found = hold(ctx, {"rows": [{"says": "Tickets sell out. {w1.passages[0]}", "read": True}]}, source="research")
+    done = render(written.replace("e1", found.id), ctx.results)
+    assert (done.text, done.unresolved) == (reads, [])

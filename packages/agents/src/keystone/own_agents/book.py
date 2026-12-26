@@ -30,6 +30,8 @@ from keystone.own_agents.messages import (
     ASSISTANT,
     IN_GROUP,
     MESSAGE,
+    MUST_ANSWER,
+    OR_SILENT,
     AgentMessage,
     Back,
     Post,
@@ -166,6 +168,7 @@ class OwnAgents:
 
     async def checked(self, person: Principal, draft: OwnDraft) -> OwnAgent:
         """The agent as it would be made; refused when it can't be. Nothing is kept."""
+        await self.keystone.prepare()  # its tools may stand on a server that was not asked yet
         there = await self.all(person)
         if len(there) >= self.config.most:
             raise OwnAgentError(f"there are {self.config.most} agents already", fix="delete one first")
@@ -509,8 +512,10 @@ def _told(ctx: RunContext, question: str, state: dict[str, Any]) -> str | None:
     said += ("\nThis is kept already: note none of it down. What you write for somebody else holds only what you were "
              "told or found; what you don't know, leave out, and invent no details.")
     if group := ctx.service(GROUP):
-        said += "\n" + IN_GROUP.format(who=", ".join(f"{a.name} ({a.does})" for a in group), name=made.name,
-                                       token=NOTHING_TO_TELL)
+        said += "\n" + IN_GROUP.format(who=", ".join(f"{a.name} ({a.does})" for a in group), name=made.name)
+        message: AgentMessage | None = ctx.service(MESSAGE)
+        last = message is not None and not message.by and len(message.turn) == 1
+        said += MUST_ANSWER if last else OR_SILENT.format(token=NOTHING_TO_TELL)
     return said
 
 

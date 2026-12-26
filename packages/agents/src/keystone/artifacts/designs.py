@@ -12,6 +12,7 @@ artifacts:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from html import escape
 from typing import ClassVar, Literal
@@ -32,6 +33,8 @@ SIZES = {"a4": (794, 1123), "a4_wide": (1123, 794), "a3": (1123, 1587), "letter"
          "story": (1080, 1920), "wide": (1920, 1080), "card": (1050, 600), "phone": (390, 844), "website": (1440, 0)}
 """Width and height of a sheet in CSS pixels; 0: as high as what is on it."""
 MOST_SAID = 6
+_IS_SHEET = re.compile(r"\s*<section\b[^>]*\bclass=[\"'](?:[^\"']*\s)?sheet[\s\"']", re.IGNORECASE)
+"""A sheet whose writer gave it the section it stands in: a second one around it would be drawn as a sheet too."""
 
 Size = Literal["a4", "a4_wide", "a3", "letter", "square", "story", "wide", "card", "phone", "website"]
 
@@ -77,7 +80,8 @@ carry the sheet. There are no photos, and no grey box stands in for one.
 - Set sizes in px. Everything stays inside its sheet; a sheet cuts off what runs out of it. Give what bleeds off the \
 edge on purpose the class "bleed".
 Words are the piece's own: no filler text, nothing invented as a fact, such as a date, a price, a name or a quote. \
-A figure from a held result is written as its reference, {q1.total}.
+No weekday beside a date unless you were given it or its year. A figure from a held result is written as \
+its reference, {q1.total}.
 To correct `sheets` or `styles` with edit_report, send only what changes in it."""
 
 
@@ -122,7 +126,8 @@ def page_of(spec: DesignSpec, material: Material) -> str:
     width, height = SIZES[spec.size]
     colors = "".join(f"--c{n}:{color};" for n, color in enumerate(material.theme.palette, 1))
     size = f"width:{width}px;" + (f"height:{height}px;" if height else "")
-    sheets = "".join(f'<section class="sheet">{_filled(sheet, material)}</section>' for sheet in spec.sheets)
+    sheets = "".join(sheet if _IS_SHEET.match(sheet) else f'<section class="sheet">{sheet}</section>'
+                     for sheet in (_filled(sheet, material) for sheet in spec.sheets))
     return (f'<!doctype html><html lang="{escape(material.language)}"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{policy(NOTHING_OUT)}"><title>{escape(spec.title)}'
             f"</title><style>:root{{--accent:{material.theme.accent};{colors}}}"

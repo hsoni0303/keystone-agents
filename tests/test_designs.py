@@ -64,3 +64,10 @@ def test_a_sheet_loads_nothing_and_runs_nothing() -> None:
     said = " ".join(why for _, why in wrong.problems(material))
     for part in ("<script> can't be used", "leads out of the page", "does not run here", "can load nothing", "q1"):
         assert part in said
+
+
+def test_a_sheet_that_brings_its_own_section_is_drawn_once() -> None:
+    material = Material(Results(InMemoryResultStore()))
+    own = '\n<section class="sheet warm"><h1>Summer party</h1></section>'
+    page = page_of(DesignSpec.model_validate(POSTER | {"sheets": [own, "<h1>Back</h1>"]}), material)
+    assert page.count("<section") == 2

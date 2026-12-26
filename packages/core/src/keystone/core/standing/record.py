@@ -49,6 +49,8 @@ class Pause(BaseModel):
     for long; or a reason of the project's own."""
     words: str = ""
     at: datetime = Field(default_factory=utcnow)
+    until: datetime | None = None
+    """From here on it goes on by itself."""
 
 
 class Figure(BaseModel):

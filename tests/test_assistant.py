@@ -485,6 +485,14 @@ def test_what_an_answer_says_was_done(text: str, may_be: set[str] | None) -> Non
     assert [does for _, does in claimed(text, german)] == ([may_be] if may_be else [])
 
 
+@pytest.mark.parametrize(("asked", "said", "counts"), [
+    ("Stop it for good", "Your daily report is deleted.", True), ("stop that", "Both have been paused.", True),
+    ("and call it Tea", "Done, it's now called Tea.", True),
+    ("Did you delete it?", "Yes, it is deleted.", False), ("How is the line?", "The 14:05 is cancelled.", False)])
+def test_a_change_is_claimed_without_i_when_one_was_asked_for(asked: str, said: str, counts: bool) -> None:
+    assert bool(claimed(said, asked=asked)) is counts
+
+
 CHECKED: dict[str, Any] = {"report": {}}
 
 

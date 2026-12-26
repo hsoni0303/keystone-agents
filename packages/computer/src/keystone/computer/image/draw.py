@@ -44,7 +44,48 @@ WRONG = """() => [...document.querySelectorAll('.sheet')].flatMap((sheet, n) => 
       found.push(`${a.said} and ${b.said} stand on each other`);
   }
   if (!sheet.innerText.trim() && !sheet.querySelector('svg')) found.push(`nothing stands${where || ' on the sheet'}`);
+  (globalThis.linesDrawn ??= []).push(...lines);
   return found; })"""
+
+LETTERS = """.sheet, .sheet * {{
+  color: {0} !important; -webkit-text-fill-color: {0} !important; text-shadow: none !important }}
+.sheet text, .sheet tspan, .sheet textPath {{ fill: {0} !important }}"""
+
+FAINT = """async pictures => {
+  const [drawn, bare, marked] = await Promise.all(pictures.map(async data => {
+    const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]));
+    const on = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    on.drawImage(image, 0, 0);
+    return on; }));
+  const part = v => (v /= 255) <= .04 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+  const light = (d, i) => .2126 * part(d[i]) + .7152 * part(d[i + 1]) + .0722 * part(d[i + 2]);
+  const scale = devicePixelRatio, found = new Set();
+  for (const { on, said, left, right, top, bottom } of globalThis.linesDrawn) {
+    const style = getComputedStyle(on), box = [left, top, right - left, bottom - top].map(v => Math.round(v * scale));
+    // letters that are an outline, or a window on a picture, have no colour of their own
+    if (box[2] < 1 || box[3] < 1 || style.fill === 'none' || parseFloat(style.webkitTextStrokeWidth)
+        || on.closest('[style*="clip"]') || style.backgroundClip === 'text') continue;
+    const [a, b, c] = [drawn, bare, marked].map(one => one.getImageData(...box).data);
+    let all = 0, seen = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      if (Math.abs(b[i] - c[i]) + Math.abs(b[i + 1] - c[i + 1]) + Math.abs(b[i + 2] - c[i + 2]) < 150) continue;
+      const [one, other] = [light(a, i), light(b, i)];
+      all++; seen += (Math.max(one, other) + .05) / (Math.min(one, other) + .05) > 1.7; }
+    if (!all) found.add(`${said} is hidden behind something`);
+    else if (seen < all * .75) found.add(`${said} can hardly be read: its colour is too close to what is behind it`);
+  }
+  return [...found]; }"""
+
+
+def _faint(page: Any) -> list[str]:
+    """The words that don't stand out: the sheets are drawn as they are, without their letters, and with loud ones."""
+    pictures = [page.screenshot(full_page=True, animations="disabled")]
+    for color in ("transparent", "#f0f"):
+        style = page.add_style_tag(content=LETTERS.format(color))
+        pictures.append(page.screenshot(full_page=True, animations="disabled"))
+        style.evaluate("style => style.remove()")
+    faint: list[str] = page.evaluate(FAINT, [base64.b64encode(p).decode() for p in pictures])
+    return faint
 
 
 def draw(given: dict[str, Any]) -> dict[str, Any]:
@@ -58,6 +99,7 @@ def draw(given: dict[str, Any]) -> dict[str, Any]:
         page.goto(file.as_uri())
         page.wait_for_timeout(100)
         found: dict[str, Any] = {"wrong": list(dict.fromkeys(page.evaluate(WRONG))), "pictures": [], "pdf": ""}
+        found["wrong"] += _faint(page)
         if not given["only_look"]:
             sheets = page.locator(".sheet").all()
             found["pictures"] = [base64.b64encode(s.screenshot(animations="disabled")).decode() for s in sheets]

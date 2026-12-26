@@ -84,6 +84,28 @@ async def test_a_paused_one_stays_paused_when_its_schedule_changes(standing: Sta
     assert resumed.next_at.hour == 10
 
 
+async def test_one_paused_until_a_day_goes_on_by_itself(standing: Standing, time: Time) -> None:
+    worked = []
+
+    class Runner:
+        async def work(self, run: Any, agent: Any, person: Any, *, again: Any) -> Ended:
+            worked.append(time.now)
+            return Ended("done", {}, None)
+
+    clock = Clock(standing, Runner())  # type: ignore[arg-type]
+    made = await standing.create(ANA, {"name": "daily", "goal": "g", "trigger": DAILY})
+    paused = await standing.pause(ANA, made.id, until=datetime(2026, 6, 4, tzinfo=UTC))
+    assert (paused.state, paused.next_at) == ("paused", datetime(2026, 6, 4, 9, tzinfo=UTC))
+    later = {"kind": "schedule", "schedule": {"every": "day", "at": "10:00"}}
+    assert (await standing.edit(ANA, made.id, {"trigger": later})).next_at == datetime(2026, 6, 4, 10, tzinfo=UTC)
+    for _ in range(5):
+        time.now += timedelta(hours=26)
+        await clock.tick()
+        await clock.settle()
+    assert [day.day for day in worked] == [4, 5, 6]
+    assert (await standing.get(ANA, made.id)).state == "on"
+
+
 async def test_a_paused_one_does_not_try_again(standing: Standing, time: Time) -> None:
     worked = []
 

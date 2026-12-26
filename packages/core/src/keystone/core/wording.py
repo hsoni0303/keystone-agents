@@ -22,6 +22,8 @@ _AND_ANOTHER = re.compile(r"(?!.*\b(?:up|rose|gained|grew|climbed|increased|to|f
                           re.IGNORECASE)
 """Between two figures of one fall: "fell {a} at Harbour and {b} at Hill"."""
 _FROM_HIGH = re.compile(r"\s+from(?=\s+(?:its|the|their|a|an)\s+(?:[\w-]+\s+){0,2}(?:high|peak|record)\b)")
+_SAYS_WHICH_WAY = re.compile(r"%?\s+(?:below|beneath|under|(?:less|lower|cheaper) than"
+                             r"|(?:(?:minute|hour|day|week|month|year)s?\s+)?(?:off|away|ago|to go))\b", re.IGNORECASE)
 _REST = re.compile(r"(?:^|_)(?:left|remaining|remainder|rest|balance|available|headroom|spare)(?:_|$)", re.IGNORECASE)
 """Fields that are below zero when too much was used."""
 _OVER = re.compile(r"\s+(?:over|above|beyond|past)(?=\s*(?:[.,;:!?)]|$)|\s+(?:what|budget|plan)\b"
@@ -59,7 +61,9 @@ class Wording:
         used = 0
         if is_number(value := found.value) and value < 0 and is_english(self.display.locale) and ">" not in shown:
             fell_too = self._fell_at >= 0 and _AND_ANOTHER.fullmatch(text, self._fell_at) is not None
-            if _FALLS.search(text) or fell_too:
+            if _SAYS_WHICH_WAY.match(after):
+                shown = shown.replace("-", "", 1)  # 11.7% below the average, 76 days off
+            elif _FALLS.search(text) or fell_too:
                 shown = shown.replace("-", "", 1)
                 self._fell_at = len(text) + len(shown)
             elif _is_rest(found) and (_OVER.match(after) or _OVER_BY.search(text)):

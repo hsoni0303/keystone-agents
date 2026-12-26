@@ -27,6 +27,13 @@ DOES: dict[str, tuple[str, ...]] = {
     "changes": (_I_HAVE + r"(?:stopped|cancell?ed|paused|resumed)\b",),
 }
 """How somebody says that they did what a tool does (`ToolMeta.does`)."""
+_IS_SO = re.compile(r"\b(?:is|are|(?:has|have) been)(?: now)? "
+                    r"(?:stopped|cancell?ed|paused|resumed|deleted|removed|renamed)\b|\bnow called\b", re.IGNORECASE)
+_ORDERS = re.compile(r"\b(?:stop|cancel|pause|resume|delete|remove|drop|get rid of|turn off|call off|end|rename|"
+                     r"(?:call|name) (?:it|that|them))\b",
+                     re.IGNORECASE)
+"""A change said without who made it ("it is deleted"). It may be news of the world too (a train that is cancelled), so
+it counts only after somebody asked for such a change."""
 _LOOK_INTO = r"(?:analy[sz]e|research|investigate|dig into|do a deep dive)\b(?! (?:says?|shows?|finds?|paper)\b)"
 _A_REPORT = r"(?:analysis|report|study|dossier|deep dive|deck|presentation)"
 LONGER: tuple[str, ...] = (
@@ -76,13 +83,15 @@ def found(texts: Iterable[str], said: str) -> re.Match[str] | None:
     return next((m for text in texts if (m := _pattern(text).search(said)) is not None), None)
 
 
-def claimed(text: str, words: PackWords | None = None) -> list[tuple[str, set[str]]]:
+def claimed(text: str, words: PackWords | None = None, asked: str = "") -> list[tuple[str, set[str]]]:
     """The sentences that say something was done, each with what that may be. A question is none, nor what holds only
-    if something else does."""
+    if something else does. `asked`: what the answer is to."""
     ways = {does: list(texts) for does, texts in DOES.items()}
     for own in words.root.values() if words else ():
         for does, texts in own.does.items():
             ways.setdefault(does, []).extend(texts)
+    if _ORDERS.search(asked) and not asked.rstrip().endswith(("?", "？")):
+        ways["changes"].append(_IS_SO.pattern)
     said = []
     for sentence in sentences(text):
         if sentence.rstrip("\"'”»)*_ ").endswith(("?", "？")):

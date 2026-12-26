@@ -11,6 +11,7 @@ from keystone.core.results import Results
 from keystone.core.wording import Wording
 from keystone.core.words import phrase
 
+_ASIDE = re.compile(r" ?\((\{[^{}\n]+\}(?:, \{[^{}\n]+\})*)\)")
 PAGED, UNRESOLVED = phrase("{file}, page {page}"), phrase("[unresolved: {}]")
 
 
@@ -23,9 +24,10 @@ class Rendered:
 
 
 def render(template: str, results: Results, display: Display = DEFAULT_DISPLAY,
-           significant: int | None = None) -> Rendered:
+           significant: int | None = None, *, nested: bool = False) -> Rendered:
     """Replace every reference with its rendered value. One that names nothing stays visible, and one that names a list
-    or a row says which; both are in `unresolved`, so nothing is dropped silently."""
+    or a row says which; both are in `unresolved`, so nothing is dropped silently. A held text may hold references too;
+    `nested`: it is such a text, and what it names goes no deeper."""
     out = Rendered(text="")
     paged: set[str] = set()
     sources: set[str] = set()
@@ -35,12 +37,12 @@ def render(template: str, results: Results, display: Display = DEFAULT_DISPLAY,
         if found is None:
             out.unresolved.append(ref)
             return display.say(UNRESOLVED, ref)
-        if isinstance(found.value, list | dict):
+        source = source_address(found)
+        if isinstance(found.value, list) or (isinstance(found.value, dict) and source is None):
             out.unresolved.append(ref)
             return f"[{_outline(found)}]"
         if found.result.id not in out.used:
             out.used.append(found.result.id)
-        source = source_address(found)
         if source is not None:
             if target:  # "[the fees]({w1.passages[2].text})": the address belongs there
                 shown = f"{source[0]}#page={source[1]}" if source[1] else source[0]
@@ -49,11 +51,16 @@ def render(template: str, results: Results, display: Display = DEFAULT_DISPLAY,
                 sources.add(shown)
                 if source[1]:
                     paged.add(source[0])
+        elif isinstance(found.value, str) and not nested and BRACED.search(found.value):
+            told = render(found.value, results, display, significant, nested=True)
+            shown = _its_sources(told, results) if out.text.endswith("(") else told.text
+            out.used += [id for id in told.used if id not in out.used]
         else:
             shown = figure(found.value, found.unit, display, significant)
         out.figures[ref] = shown
         return shown
 
+    template = _ASIDE.sub(lambda aside: _without_proof(aside, results, out.used), template)
     wording, at = Wording(display), 0
     for match in BRACED.finditer(template):
         ref, out.text, at = match.group(1), out.text + template[at:match.start()], match.end()
@@ -67,6 +74,21 @@ def render(template: str, results: Results, display: Display = DEFAULT_DISPLAY,
         out.text = out.text.replace(f" ({display.null})", "")  # "not cancelled ({p1.cancelled})": nothing to show
     out.text = _named_once(out.text, sources, paged, display)
     return out
+
+
+def _without_proof(aside: re.Match[str], results: Results, used: list[str]) -> str:
+    """"Too few seats ({p1.fits})": a yes or a no that only proves the words before it is not said."""
+    found = [resolve(ref, results) for ref in BRACED.findall(aside[1])]
+    if not all(one is not None and isinstance(one.value, bool) for one in found):
+        return aside[0]
+    used += [id for id in dict.fromkeys(one.result.id for one in found if one) if id not in used]
+    return ""
+
+
+def _its_sources(told: Rendered, results: Results) -> str:
+    """What a finding that is cited rests on, rather than all of its words again."""
+    return ", ".join(dict.fromkeys(shown for ref, shown in told.figures.items()
+                                   if (found := resolve(ref, results)) and source_address(found))) or told.text
 
 
 def _named_once(text: str, sources: set[str], paged: set[str], display: Display) -> str:

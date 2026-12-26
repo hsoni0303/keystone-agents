@@ -18,6 +18,7 @@ from keystone.core.check import team
 from keystone.core.depth import NORMAL, depth_named
 from keystone.core.errors import KeystoneError, NotFoundError, described, existing
 from keystone.core.hashing import new_id
+from keystone.core.pack import calendar_of
 from keystone.core.plugins import build_impl, import_object
 from keystone.core.principal import Principal, kept_person, owner_of, person_of, public_thread
 from keystone.core.project import settings_of
@@ -224,26 +225,36 @@ class Standing:
         checked = self._made(person, {**agent.model_dump(include=set(Draft.model_fields)), **changes})
         changes = {k: getattr(checked, k) for k in changes}
         if "trigger" in changes and agent.state == "paused" and agent.paused and agent.paused.why != "signed_out":
-            await self._first(agent.model_copy(update=changes), person)  # one that can't work is refused here
+            changed = agent.model_copy(update=changes)
+            await self._first(changed, person)  # one that can't work is refused here
+            changes["next_at"] = self._first_after(changed, agent.paused.until)
             return await self._changed(person, id, lambda a, _: a.model_copy(update=changes | {"warnings": []}))
         if "trigger" in changes and agent.state != "proposed":
             return await self._restarted(person, agent.model_copy(update=changes), lambda a: True,
                                          changes | {"warnings": []})
         return await self._changed(person, id, lambda a, _: a.model_copy(update=changes))
 
-    async def pause(self, person: Principal, id: str, *, why: str = "person", words: str = "") -> StandingAgent:
+    async def pause(self, person: Principal, id: str, *, why: str = "person", words: str = "",
+                    until: datetime | None = None) -> StandingAgent:
         """No more looks and runs. A run that is being worked on ends; one that waits is given up. `why`: a short name
-        for the reason, the project's own too; `words`: the same as the person reads it."""
+        for the reason, the project's own too; `words`: the same as the person reads it; `until`: it goes on then."""
         now = self.now()
 
         def paused(agent: StandingAgent, run: StandingRun | None) -> Change:
             _must(agent, "on", "paused")
             stop = run.model_copy(update={"ended_at": now, "outcome": "cancelled"}) if run and not run.working else None
             return Change(agent.model_copy(update={
-                "state": "paused", "paused": Pause(why=why, words=words, at=now), "next_at": None, "due_at": None,
-                "updated_at": now}), stop)
+                "state": "paused", "paused": Pause(why=why, words=words, at=now, until=until), "due_at": None,
+                "next_at": self._first_after(agent, until), "updated_at": now}), stop)
 
         return (await self._change(person, id, paused)).agent
+
+    def _first_after(self, agent: StandingAgent, until: datetime | None) -> datetime | None:
+        """When one that is paused until then looks again: at its first time from there on."""
+        every = self.trigger(agent).every() if until else None
+        if until is None or every is None:
+            return until
+        return calendar_of(self.keystone.pack).next(every, until - timedelta(seconds=1))
 
     async def pause_all(self, person: Principal) -> list[StandingAgent]:
         """Every one that works. `resume_all` goes on with these, and not with those the person paused one by one."""

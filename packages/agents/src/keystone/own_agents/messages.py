@@ -45,8 +45,9 @@ BACK = "Your whole answer goes back to “{name}”, with its figures: write it 
 FOR_PERSON = ("Your answer stands in your chat with the person. Say in one to three sentences what matters to them. "
               "If nothing does, your whole answer is: {token}")
 IN_GROUP = ("This is a group chat of the person with: {who}. You are “{name}” and speak only for yourself. Several "
-            "answer one after the other: add what is yours to say, and repeat nobody. With nothing to add, your whole "
-            "answer is: {token}")
+            "answer one after the other: add what is yours to say, and repeat nobody.")
+OR_SILENT = " With nothing to add, your whole answer is: {token}"
+MUST_ANSWER = " Nobody has answered the person yet and nobody comes after you: answer them yourself."
 SAID_BEFORE = "“{name}” answered before you:"
 
 

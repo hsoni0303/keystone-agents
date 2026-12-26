@@ -79,3 +79,24 @@ def test_the_length_of_the_list_in_its_table_may_be_said_in_words(summary: str, 
     answer = Answer(summary=summary, tables=[TableRef(ref="{p1.rows}")])
     found = verify(answer, CheckContext(results=ctx.results), {"figures": "send_back"})
     assert (not found.refused) == right
+
+
+@pytest.mark.parametrize(("row", "words", "right"), [
+    (3, "the second-cheapest day", False), (3, "the third-cheapest day", True), (1, "the second cheapest day", True),
+    (3, "the cheapest day", False), (0, "the cheapest day", True)])
+def test_a_rank_in_words_is_counted_by_code(row: int, words: str, right: bool) -> None:
+    ctx = RunContext()
+    hold(ctx, {"rows": [{"day": d, "price": p} for d, p in (("Mon", 91), ("Tue", 92), ("Wed", 123), ("Thu", 94))]},
+         source="fares")
+    claim = Claim(relation="lowest", figures=[f"{{p1.rows[{row}].price}}"], says=words)
+    answer = Answer(summary=f"It is {words}.", claims=[claim])
+    assert (not verify(answer, CheckContext(results=ctx.results), {"claims": "send_back"}).refused) == right
+
+
+@pytest.mark.parametrize(("whole", "right"), [("{p1.rows[1].planned}", False), ("{p1.rows[0].planned}", True)])
+def test_a_part_and_its_whole_are_of_one_row(whole: str, right: bool) -> None:
+    ctx = RunContext()
+    hold(ctx, {"rows": [{"part": "Stay", "planned": 3400, "booked": 2260}, {"part": "Food", "planned": 900,
+                                                                             "booked": 0}]}, source="costs")
+    answer = Answer(summary=f"The stay is part-booked at {{p1.rows[0].booked}} of {whole}.")
+    assert (not verify(answer, CheckContext(results=ctx.results), {"comparisons": "send_back"}).refused) == right

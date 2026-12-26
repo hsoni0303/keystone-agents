@@ -23,9 +23,9 @@ API: `qwen3.8-flash-next` for the agents, Qwen3-ASR to hear and Qwen3-TTS to spe
 
 ## See it
 
-[![Play the film: 100 seconds of the travel desk at work](documentation/images/film.jpg)](https://github.com/hsoni0303/keystone-travel-demo/blob/main/docs/film.mp4)
+[![Play the film: the features one after the other, in 2:48](documentation/images/film.jpg)](https://github.com/hsoni0303/keystone-travel-demo/blob/main/docs/film.mp4)
 
-The film (1:40, with sound) was made in the running demo; only the waits are cut.
+The film (2:48, with sound) shows the features one after the other in the running demo. Only the waits are cut.
 
 ![A question to the travel desk: the answer in the chat, and the table behind it on the board](documentation/images/chat.png)
 

@@ -35,6 +35,7 @@ agents:
 | "Compare what both found" | a piece that begins `after` the other two have ended ([channels](channels.md)) |
 | "What did I ask about the stalls last week? Pin it" | `read_chats` and `change_chats`, where the agent has these tools |
 | "Stop that" | `change_work`. What waited for the person's yes is not done any more |
+| "Pause it until Monday" | `change_work`. The job goes on by itself that day |
 | nothing | when the work has ended, news in the assistant's chat says in a few sentences what came of it |
 
 Every part works without the others. `role: assistant` gives the lasting chat; the tools can be given to any agent.

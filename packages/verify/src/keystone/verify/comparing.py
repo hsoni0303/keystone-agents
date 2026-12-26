@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from keystone.core.references import BRACED, bare, resolve
 from keystone.core.results import Results
+from keystone.verify.claims import place_of
 from keystone.verify.protocols import CheckContext, Issue, check
 from keystone.verify.schemas import Claim, text_parts
 
@@ -65,14 +66,31 @@ def unstated(texts: Iterable[tuple[str, str]], claims: Sequence[Claim], results:
                 yield path, words[covered], sentence
 
 
+_A_OF_B = re.compile(r"\{([^{}\n]+)\} (?:of|out of|against) (?:the |its |an? )?(?:planned |budget of )?\{([^{}\n]+)\}")
+
+
+def _of_another(text: str, results: Results) -> Iterator[tuple[str, str]]:
+    """"{a} of {b}" where the two stand in different rows and columns of one list: the part of one thing and the whole
+    of another."""
+    for match in _A_OF_B.finditer(text):
+        places = [place_of(found) for ref in match.groups() if (found := resolve(ref, results)) and found.is_figure]
+        part, whole = places if len(places) == 2 else (None, None)
+        if part and whole and part[0] == whole[0] and part[1] != whole[1] and part[2] != whole[2]:
+            yield match[1], match[2]
+
+
 @check("comparisons")
 def comparisons(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
     """Every comparison is stated, so that `claims` can hold it against the results. Said once: words can compare in
     ways that no claim states. An answer of your own that has no `claims` is not asked for any."""
+    crossed = [Issue("comparisons", path, f"{{{part}}} is no part of {{{whole}}}: they are of different rows. Take "
+                                          "both from the row the words are about")
+               for path, text in text_parts(obj) for part, whole in _of_another(text, ctx.results)]
     claims: list[Claim] | None = getattr(obj, "claims", None)
     if claims is None:
-        return []
+        return crossed
     texts = ((path, text) for path, text in text_parts(obj) if re.split(r"[.\[]", path)[0] not in NO_STATEMENTS)
-    return [Issue("comparisons", path, f"\"{sentence[:LONGEST_SHOWN]}\" compares (\"{word}\") and no entry of `claims` "
-                                       "states it: state it there, or leave the comparison out", once=True)
-            for path, word, sentence in unstated(texts, claims, ctx.results)]
+    return [*crossed, *(
+        Issue("comparisons", path, f"\"{sentence[:LONGEST_SHOWN]}\" compares (\"{word}\") and no entry of `claims` "
+                                   "states it: state it there, or leave the comparison out", once=True)
+        for path, word, sentence in unstated(texts, claims, ctx.results))]

@@ -87,6 +87,18 @@ async def test_what_a_person_asked_for_runs_at_once_where_the_project_allows_it(
     assert [a.state for a in await standing.page(ANA)] == state
 
 
+async def test_a_reminder_that_is_moved_does_not_stand_twice() -> None:
+    def reminds(**more: Any) -> Any:
+        return call("propose_standing_agent", name="Water", goal="Say it is time to drink", when="once",
+                    date="tomorrow", asked_for=True, **more)
+    keystone, standing = desks(reminds(at=["08:00"]), "I will.", reminds(at=["09:00"], instead_of="tea"),
+                               reminds(at=["09:00"], instead_of="water"), "It is moved.", from_chat="allow")
+    await keystone.ask("Remind me to drink tomorrow at 8", user=ANA, agent="desk")
+    await keystone.ask("Make that 9", user=ANA, agent="desk")
+    [left] = await standing.page(ANA)
+    assert "09:00" in left.trigger["at"]
+
+
 @pytest.mark.parametrize(("tool", "kind"), [("visitors", "gate"), ("loans", "band")])
 async def test_a_line_asked_for_in_a_chat_may_be_a_trigger_of_your_own(tool: str, kind: str) -> None:
     keystone, standing = desks(call(tool), asks_for_a_line(tool), "It waits for your yes.")

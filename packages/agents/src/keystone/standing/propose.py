@@ -214,6 +214,31 @@ async def _place(channels: Places | None, person: Principal, name: str | None) -
     return str(found.id)
 
 
+def _replaced(jobs: Sequence[StandingAgent], name: str, instead_of: str | None) -> StandingAgent | None:
+    """The job that a new one takes the place of. One of the same name is not made beside it: that is how a reminder
+    that is only moved comes to stand twice."""
+    def called(name: str) -> StandingAgent | None:
+        there = [job for job in jobs if job.name.casefold() == name.strip().casefold()]
+        return max(there, key=lambda job: job.created_at, default=None)
+
+    if instead_of:
+        if (old := called(instead_of)) is None:
+            raise StandingError(f"there is no job “{instead_of}” to replace",
+                                fix=f"there are: {', '.join(job.name for job in jobs) or 'none'}")
+        return old
+    if called(name) is not None:
+        raise StandingError(f"a job “{name}” stands already", fix=(
+            "to move or change it, give its name in `instead_of`; if both are wanted, give this one another name"))
+    return None
+
+
+def _beside(jobs: Sequence[StandingAgent]) -> list[str]:
+    """What stands beside a new one, so that nobody says of an old one that it is gone."""
+    names = ", ".join(f"“{job.name}”" for job in sorted(jobs, key=lambda job: job.created_at, reverse=True)[:3])
+    return [f"There still run: {names}. If this was to be one of them, changed or with another name, delete that one "
+            "with change_work now."] if names else []
+
+
 def _makes(standing: Standing, ctx: RunContext) -> bool:
     """Whether the agent can make one for the person here."""
     spec = standing.keystone.agents[ctx.frame.agent]
@@ -227,6 +252,9 @@ def propose_tool(standing: Standing) -> BaseTool:
         more["asked_for"] = (bool, Field(default=False, description=(
             "true: the person asked for this themselves, and it runs from now on; false: it is your idea, and waits "
             "for their yes")))
+        more["instead_of"] = (str | None, Field(default=None, description=(
+            "the name of a job that stands and that this one replaces (\"make that tomorrow at 8\"): it goes when "
+            "this one runs")))
     if steps := standing.keystone.builder.depths:
         more["depth"] = (str | None, Field(default=None, description=(
             f"how deep it works each time, one of: {', '.join(steps)}. Only when the person asks for more or less")))
@@ -247,6 +275,8 @@ def propose_tool(standing: Standing) -> BaseTool:
                 raise StandingError("agents set nothing up here", fix="tell the person where they can do so themselves")
             goal, trigger = work.goal(), work.trigger()
             place = await _place(channels, ctx.principal, asked.channel)
+            jobs = [job for job in await standing.every(ctx.principal) if job.state != "done" and not job.by_code]
+            old = _replaced(jobs, asked.name, getattr(asked, "instead_of", None)) if at_once else None
             made = await standing.propose(ctx.principal, {
                 "name": asked.name, "goal": goal, "entry": work.entry, "trigger": kept_trigger(trigger),
                 "tell": asked.tell, "asks": asked.asks, "depth": asked.depth}, asked_in=ctx.thread_id,
@@ -255,6 +285,11 @@ def propose_tool(standing: Standing) -> BaseTool:
                 await channels.put(ctx.principal, thread_key(ctx.principal, made.chat), place)
             if at_once and getattr(asked, "asked_for", False) and not made.asks:
                 made = await standing.confirm(ctx.principal, made.id)
+            if old is not None and made.state == "on":
+                await standing.remove(ctx.principal, old.id)
+                made = made.model_copy(update={"warnings": [*made.warnings, f"The old “{old.name}” is deleted."]})
+            elif made.state == "on":
+                made = made.model_copy(update={"warnings": [*made.warnings, *_beside(jobs)]})
         except KeystoneError as exc:
             return refused(f"Not proposed: {exc.advice}")
         return proposed(ctx, made, standing.words(made), PROPOSE_STANDING, [asked.watch] if asked.watch else [])

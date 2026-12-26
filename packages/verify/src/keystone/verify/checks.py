@@ -64,7 +64,7 @@ def done(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
     issues = []
     did, earlier = ({ctx.does[n] for n in names if n in ctx.does} for names in (ctx.done, ctx.before))
     for path, text in text_parts(obj) if ctx.does else ():
-        for sentence, may_be in claimed(text, ctx.pack.words if ctx.pack else None):
+        for sentence, may_be in claimed(text, ctx.pack.words if ctx.pack else None, ctx.asked):
             tools = [name for name, does in ctx.does.items() if does in may_be]
             if tools and not may_be & did:
                 issues.append(Issue("done", path, once=bool(may_be & earlier), message=(
@@ -84,7 +84,7 @@ def references(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
             elif found.is_list:
                 issues.append(Issue("references", path, f"{{{ref}}} is a list, not a figure: cite one row's field, "
                                                         "or put the list in `tables`"))
-            elif isinstance(found.value, dict):
+            elif isinstance(found.value, dict) and source_address(found) is None:
                 issues.append(Issue("references", path, f"{{{ref}}} is a whole row or group, not a figure: cite one of "
                                                         f"its fields ({', '.join(list(found.value)[:SHOWN_FIELDS])})"))
             elif isinstance(found.value, str) and _is_long(found.value) and source_address(found) is None:

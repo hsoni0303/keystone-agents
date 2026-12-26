@@ -495,6 +495,20 @@ async def test_in_a_group_each_answers_in_turn_or_only_whom_the_question_names()
     assert await book.speak(ANA, chat, "And you, tulip reader?") == [two.id]
 
 
+async def test_in_a_group_the_last_may_not_stay_silent_when_nobody_has_answered() -> None:
+    keystone, book, model = team("Nothing to tell.", "Tulips.")
+    async with served(keystone) as http:
+        one = await book.make(ANA, READER)
+        two = await book.make(ANA, READER.model_copy(update={"name": "Tulip reader"}))
+        group = await book.make(ANA, OwnDraft(name="Garden", does="All flowers", members=[one.id, two.id]))
+        chat = f"bot-{group.id}"
+        await book.belongs(ANA, chat, group.id)
+        await _asked(http, chat, "What is in bloom?")
+        await _said(http, chat, 2)
+    assert ["answer them yourself" in offered(model, i) for i in (0, 1)] == [False, True]
+    assert ["With nothing to add" in offered(model, i) for i in (0, 1)] == [True, False]
+
+
 async def test_one_made_in_a_chat_watches_a_figure_of_a_web_page(monkeypatch: pytest.MonkeyPatch) -> None:
     price, page = ["1,250.00"], "https://shop.example/lamp"
     text = "<html><body><h1>Lamp</h1><p>" + "A lamp for your desk. " * 20 + "</p><p>Our price: €{}</p></body></html>"
