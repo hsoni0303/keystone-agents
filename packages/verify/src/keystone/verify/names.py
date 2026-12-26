@@ -126,11 +126,12 @@ class _Rows:
         over, row, field = place
         rows = found.value if (found := resolve(over, self.results)) else []
         said = _Said(rows, row)
-        for column, names in self.names(over).items():
+        found_in = {column: _named(_words(words), names) for column, names in self.names(over).items()}
+        taken = {w for there, _ in found_in.values() for name in there for w in _words(name)}
+        for column, (there, left) in found_in.items():
             if not (own := rows[row].get(column)):
                 continue
-            there, left = _named(_words(words), names)
-            if _is_said(own, there, left):
+            if _is_said(own, there, [w for w in left if w not in taken]):  # "The Mill House" does not say "guest house"
                 said.own.add((column, own))
             true = {r.get(column) for r in rows if r.get(field) == figure}  # of them it is true as well
             said.others |= {(column, name) for name in there - true - {own}}

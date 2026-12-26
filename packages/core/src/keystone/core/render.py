@@ -94,6 +94,8 @@ def _its_sources(told: Rendered, results: Results) -> str:
 def _named_once(text: str, sources: set[str], paged: set[str], display: Display) -> str:
     for source in sources:  # "as refunds.md ({s1.passages[0].text}) says" names it once
         text = re.sub(rf"({re.escape(source)}[*_`\"”’']*) \({re.escape(source)}\)", r"\1", text)
+        # two passages of one page: "(papers.md, papers.md)"
+        text = re.sub(rf"(?<![\w./-])({re.escape(source)})(?:, {re.escape(source)})+(?=[,;)\s]|$)", r"\1", text)
     before = display.say(PAGED, file="", page="")  # ", page "
     lead = re.escape(before.lstrip(", "))
     # "({f1.file}, {f1.passages[1].text})" names the file once, "page {f1.passages[1].text}" the page

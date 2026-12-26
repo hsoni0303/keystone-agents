@@ -18,9 +18,10 @@ _FALLS = re.compile(r"\b(?:down|fell|fallen|falling|falls?|lost|loses?|loss|loss
                     + _LEADS, re.IGNORECASE)
 _RISES = re.compile(r"\b(?:up|rose|rises|risen|rising|gain(?:s|ed)?|grew|grown|grows|climbed|increas(?:ed?|es|ing))"
                     + _LEADS, re.IGNORECASE)
-_AND_ANOTHER = re.compile(r"(?!.*\b(?:up|rose|gained|grew|climbed|increased|to|from)\b)[^.;:!?\n]*(?:\band|,|&)\s*",
-                          re.IGNORECASE)
+_AND_ANOTHER = re.compile(r"(?!.*\b(?:up|rose|gained|grew|climbed|increased|changed|moved|to|from)\b)"
+                          r"[^.;:!?\n]*(?:\band|,|&)\s*(?:(?:\w+\s+){1,3}by\s+)?", re.IGNORECASE)
 """Between two figures of one fall: "fell {a} at Harbour and {b} at Hill"."""
+_ASIDE = re.compile(r"\([^()]*\)")
 _FROM_HIGH = re.compile(r"\s+from(?=\s+(?:its|the|their|a|an)\s+(?:[\w-]+\s+){0,2}(?:high|peak|record)\b)")
 _SAYS_WHICH_WAY = re.compile(r"%?\s+(?:below|beneath|under|(?:less|lower|cheaper) than"
                              r"|(?:(?:minute|hour|day|week|month|year)s?\s+)?(?:off|away|ago|to go))\b", re.IGNORECASE)
@@ -60,7 +61,7 @@ class Wording:
             return self._name(text, shown, after, found)
         used = 0
         if is_number(value := found.value) and value < 0 and is_english(self.display.locale) and ">" not in shown:
-            fell_too = self._fell_at >= 0 and _AND_ANOTHER.fullmatch(text, self._fell_at) is not None
+            fell_too = self._fell_at >= 0 and _AND_ANOTHER.fullmatch(_ASIDE.sub("", text[self._fell_at:])) is not None
             if _SAYS_WHICH_WAY.match(after):
                 shown = shown.replace("-", "", 1)  # 11.7% below the average, 76 days off
             elif _FALLS.search(text) or fell_too:

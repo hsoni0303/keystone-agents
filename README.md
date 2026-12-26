@@ -1,7 +1,7 @@
 # Keystone Agents
 
-**One Python library for building AI agents: teams, coding, browser and computer use, voice, agents that keep
-running, files, and answers people can check.**
+**One Python library for building AI agents: teams and swarms, bots that work together, scheduled work, browser and
+computer use, coding, voice, files, and answers people can check.**
 
 Building agents for real use means solving the same problems each time: coordinating several agents, memory,
 approvals, long-running work, cost, and answers that can be trusted. Keystone puts working approaches to these in one
@@ -23,9 +23,9 @@ API: `qwen3.8-flash-next` for the agents, Qwen3-ASR to hear and Qwen3-TTS to spe
 
 ## See it
 
-![The film: the features one after the other](https://raw.githubusercontent.com/hsoni0303/keystone-travel-demo/main/docs/film.webp)
+![The film: a team of agents at work, a swarm, bots that work together, scheduled work, and the rest](https://raw.githubusercontent.com/hsoni0303/keystone-travel-demo/main/docs/film.webp)
 
-Filmed in the running demo; only the waits are cut. [The same with sound](https://github.com/hsoni0303/keystone-travel-demo/raw/main/docs/film.mp4) (2:48, 8 MB to download).
+Filmed in the running demo; only the waits are cut. [The same with sound](https://github.com/hsoni0303/keystone-travel-demo/raw/main/docs/film.mp4) (3:53, 10 MB to download).
 
 ![A question to the travel desk: the answer in the chat, and the table behind it on the board](documentation/images/chat.png)
 
@@ -56,19 +56,21 @@ Everything below is switched on in the same file, and an agent gets only the too
 
 ## Features
 
-Teams and checked answers are the core. Most of the rest is off until you switch it on.
+Teams of agents and checked answers are the core. Most of the rest is off until you switch it on.
 
 ### Agents
 
 | | |
 |---|---|
 | **[Multi-agent teams](documentation/first-team.md)** | A lead plans, gives work to members in parallel and writes the answer. [Teams can nest](documentation/multiple-leads-and-nesting.md), and members can [ask each other, share notes and see a task board](documentation/working-together.md) |
+| **[Swarm](documentation/workflows.md)** | The same work for many things at once, such as reading a hundred letters. The lead writes it down once, code gives each helper one piece, and you see how far each one is |
+| **[Bots](documentation/own-agents.md)** | People describe one in their own words and it is there, with a chat, tools and memory of its own. Bots work by themselves, ask each other and share group chats |
+| **[Personal assistant](documentation/assistant.md)** | One lasting chat that gets things done: it works in the background, hands work to other agents, and comes back with the result |
+| **[Scheduled work](documentation/standing-agents.md)** | "Every Friday at four, tell me where each trip stands." Runs at set times, or when a figure, a list or a mailbox changes, and tells you only when there is something to tell |
 | **[Coding agent](documentation/sandboxes.md)** | Writes Python for what no tool covers and runs it in a container without a network. Agents can also have [file and shell tools](documentation/configuration-reference.md) in a sandbox |
 | **[Browser and computer use](documentation/computer.md)** | An agent gets its own browser, terminal and screen. You can watch it live, take over and hand it back |
-| **[Persistent agents](documentation/standing-agents.md)** | Run on a schedule, or when a figure, a list or a mailbox changes, and tell you only when there is something to tell |
 | **[Voice agents](documentation/voice.md)** | Spoken questions, answers read aloud, and [live calls](documentation/live-calls.md) you can interrupt |
 | **[Deep research](documentation/research.md)** | Several rounds over the web, your documents or your own tools, with each finding traced to its source |
-| **[Batch work](documentation/workflows.md)** | The same work for each row of a list, handed out by code |
 
 ### What they work with
 

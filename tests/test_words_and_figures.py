@@ -36,6 +36,9 @@ def held() -> RunContext:
 @pytest.mark.parametrize(("written", "reads"), [
     ("down {p1.change}", "down 1.2%"), ("fell by {p1.change} at Harbour and {p1.hill} at Hill",
                                        "fell by 1.2% at Harbour and 3.4% at Hill"),
+    ("Harbour fell by {p1.change} (from 3.4 to 2.2) and Hill by {p1.hill}",
+     "Harbour fell by 1.2% (from 3.4 to 2.2) and Hill by 3.4%"),
+    ("Harbour fell by {p1.change} and Hill changed by {p1.hill}", "Harbour fell by 1.2% and Hill changed by -3.4%"),
     ("a loss of {p1.fines}", "a loss of $30"), ("a change of {p1.change}", "a change of -1.2%"),
     ("fell from {p1.change} to {p1.hill}", "fell from -1.2% to -3.4%"),
     ("down {p1.change}, and the hill is at {p1.hill}", "down 1.2%, and the hill is at -3.4%"),
@@ -198,3 +201,24 @@ def test_a_finding_that_is_cited_names_its_own_source(written: str, reads: str) 
     found = hold(ctx, {"rows": [{"says": "Tickets sell out. {w1.passages[0]}", "read": True}]}, source="research")
     done = render(written.replace("e1", found.id), ctx.results)
     assert (done.text, done.unresolved) == (reads, [])
+
+
+def test_two_passages_of_one_page_name_it_once() -> None:
+    ctx = RunContext()
+    page = {"url": "https://town.example/fees", "passages": [{"text": "EUR 5.", "n": 1}, {"text": "Or 3.", "n": 2}]}
+    held = hold(ctx, page, kind="web", source="fetch_page", outside=True).id
+    done = render(f"It costs EUR 5 ({{{held}.passages[0]}}, {{{held}.passages[1]}}).", ctx.results)
+    assert done.text == "It costs EUR 5 (https://town.example/fees)."
+
+
+@pytest.mark.parametrize(("written", "wrong"), [
+    ("The Mill House holds {p1.rows[0].rooms} rooms", True),
+    ("The Mill House holds {p1.rows[1].rooms} rooms", False),
+    ("The guest house holds {p1.rows[0].rooms} rooms", False),
+    ("The house by the oak holds {p1.rows[0].rooms} rooms", False)])
+def test_a_word_of_one_name_does_not_say_another(written: str, wrong: bool) -> None:
+    ctx = RunContext()
+    hold(ctx, {"rows": [{"name": "Old Oak", "kind": "guest house", "rooms": 7},
+                        {"name": "The Mill House", "kind": "hostel", "rooms": 9}]}, units={"rows.rooms": "count"})
+    verdict = verify(Answer(summary=written), CheckContext(results=ctx.results), {"names": "send_back"})
+    assert bool(verdict.refused) is wrong

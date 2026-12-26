@@ -12,7 +12,7 @@ keystone-agents is a Python library for agents whose answers can be checked: the
 
 - [Which model for what](models.md): the chat model and the two for speech, and those we tested with.
 - [Tools](tools.md): ready-made ones, your own, from MCP servers, and an MCP server from your API.
-- [The same work for each of many things](workflows.md): a lead writes it down in phases, and code gives each row of a list to a member.
+- [Swarm: the same work for each of many things](workflows.md): a lead writes it down in phases, and code gives each row of a list to a member.
 - [Deep research](research.md): a question that takes many sources, looked into over several rounds, on evidence found again in its source.
 - [Going on while a slow tool works](slow-tools.md): what an agent need not wait for.
 - [Searching documents](rag.md): folders of documents agents search and cite.

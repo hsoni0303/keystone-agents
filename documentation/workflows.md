@@ -1,4 +1,4 @@
-# The same work for each of many things
+# Swarm: the same work for each of many things
 
 "Read every letter of this month and tell me how many complain about waiting." No tool can answer that: somebody has to read each letter. With `workflow:` your lead writes the work down once, and code gives each row of the list to a member.
 
