@@ -91,7 +91,7 @@ def held(one: DataSpec, material: Material) -> Grid | Resolved:
     if not isinstance(found.value, dict | list):
         return found
     grid = material.grid(one.source, one.columns, sort=one.sort)
-    if not grid.complete:
+    if not (grid.complete or grid.on_purpose):
         raise KeystoneError(f"{{{grid.ref}}} holds {len(grid.rows):,} of {grid.total:,} rows, and a page that filters "
                             "and adds up would look as if it had them all", fix="get the whole list first")
     return grid
@@ -116,7 +116,8 @@ In `script` you have, and need nothing else:
 these, never by a text made from them.
 - show(value, "loans.fines"): a value of that column, or one worked out from it, as readers see it, with its unit; a \
 day of show(row.day, "loans.day") as they write days. \
-show(data.total, "total") for a figure, show(rows.length) for a count. Write every figure with it, and words that fit \
+show(data.total, "total") for a figure, show(rows.length) for a count. For a figure you work out whose unit no column \
+has, name the unit: show(x, "percent"), "points", "days" or "number". Write every figure with it, and words that fit \
 any number: "Loans: 1", not "1 loans".
 - sum(rows, "loans.fines"): the total of a column over these rows. Use it for every total.
 - label("loans.fines"): what the column is called.
@@ -178,5 +179,6 @@ def has_pages(artifacts: Artifacts) -> bool:
 
 
 def sources_of(material: Material, refs: list[str], notes: list[str]) -> list[str]:
-    """The lines below a page: what is to be known about its data, where that comes from and when it was read."""
-    return list(dict.fromkeys([*notes, *material.source_lines([re.sub(r"[{}]", "", r) for r in refs])]))
+    """The lines below a page: where its data comes from and when it was read, then what is to be known about it."""
+    where = material.source_lines([re.sub(r"[{}]", "", r) for r in refs])
+    return list(dict.fromkeys([*where, *material.firsts(refs), *notes]))

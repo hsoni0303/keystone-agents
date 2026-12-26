@@ -77,7 +77,7 @@ class ModelWriter:
 
     async def propose(self, trouble: Trouble) -> Proposal | None:
         said = await reply(self.models, self.model, self.task, _told(trouble), Proposal, person="improve",
-                           background=True)
+                           priority="background")
         return said if said.lesson.strip() else None
 
 

@@ -36,6 +36,9 @@ _FIGURE_LIKE = re.compile(r"[-+]?\d[\d.,/\s]*")
 """Text that is a number or a day in some country's writing: in the order of the alphabet it would rank wrongly."""
 VALUES_SHOWN = 5
 """Of a column, when a condition fits none of its rows."""
+_OF_ALL = frozenset(("all", "total", "sum", "overall", "average", "avg", "mean", "median", "min", "max", "count",
+                     "number", "of", "other", "rows"))
+"""Words of a name that say it is over everything, though a row may be called so too."""
 UNIT = "\x1funit of "
 """Rows whose units differ carry each one's unit beside its figure, under a name no column has."""
 
@@ -113,6 +116,14 @@ def _quoted(values: Iterable[Any]) -> str:
 def _named_once(names: Iterable[str]) -> None:
     if twice := [n for n, times in Counter(names).items() if times > 1]:
         raise KeystoneError(f"two result columns are called '{twice[0]}'", fix="give the aggregate its own name")
+
+
+def _words_of(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", text.casefold())
+
+
+def _stands_in(words: list[str], name: list[str]) -> bool:
+    return any(name[i:i + len(words)] == words for i in range(len(name) - len(words) + 1))
 
 
 class Table:
@@ -312,10 +323,27 @@ class Table:
             if gaps := sum(r.get(column) is None for r in self.rows):
                 self.did.append(f"'{column}' is missing in {gaps} of {len(self.rows)} rows, which are left out of it")
 
+    def _names_hold(self, aggregates: Iterable[Aggregate]) -> None:
+        """Refuse a figure over several things that is called after one of them: a reader takes "harbour" for the
+        harbour's own."""
+        for agg in aggregates:
+            called, own = _words_of(agg.name or ""), _words_of(agg.column or "")
+            for column in columns_of(self.rows) if called else ():
+                held = {v for r in self.rows if isinstance(v := r.get(column), str)}
+                for value in held if len(held) > 1 else ():
+                    words = _words_of(value)
+                    if words and not set(words) <= {*own, *_OF_ALL} and _stands_in(words, called):
+                        raise KeystoneError(
+                            f"'{agg.name}' would be taken for {value}'s own figure, and it is over {len(held)} "
+                            f"values of '{column}'",
+                            fix=f"keep the rows of {value} with a condition on '{column}', or give it a name that "
+                                "says what it is over")
+
     def totals(self, aggregates: Sequence[Aggregate]) -> tuple[Row, dict[str, str]]:
         """The aggregates over every row."""
         self.check(a.column for a in aggregates)
         _named_once(a.called for a in aggregates)
+        self._names_hold(aggregates)
         self._count_on()
         self._note_gaps(aggregates)
         made = {a.called: self._aggregate(self.rows, a) for a in aggregates}
@@ -328,6 +356,7 @@ class Table:
         if any(isinstance(r.get(c), list | dict) for r in self.rows for c in by):
             raise KeystoneError(f"can't group by {', '.join(by)}: a row holds a list or a group there",
                                 fix="group by a column with one value a row")
+        self._names_hold(wanted)
         self._count_on()
         self._note_gaps(wanted)
         groups: dict[tuple[Any, ...], list[Row]] = defaultdict(list)

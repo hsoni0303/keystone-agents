@@ -18,12 +18,24 @@ STANDING_TOOLS = frozenset({PROPOSE_STANDING})
 is (a server always has one)."""
 
 OPEN_THREAD, OPEN_CHANNEL = "open_thread", "open_channel"
-CHANNEL_TOOLS = frozenset({OPEN_THREAD, OPEN_CHANNEL})
+WORK_STATUS, CHANGE_WORK, FOLLOW_UP = "work_status", "change_work", "follow_up"
+CHANNEL_TOOLS = frozenset({OPEN_THREAD, OPEN_CHANNEL, WORK_STATUS, CHANGE_WORK, FOLLOW_UP})
 """Tools the `channels` feature switch takes away, made in `keystone.channels` as those are."""
 
 ADD_TODO, TODOS, REPORT_TODO, CHANGE_TODO = "add_todo", "todos", "report_todo", "change_todo"
 TODO_TOOLS = frozenset({ADD_TODO, TODOS, REPORT_TODO, CHANGE_TODO})
 """Tools the `todos` feature switch takes away, made in `keystone.todos`."""
+
+FOLDER_TOOLS = frozenset({"save_data", "save_text", "open_file", "list_files"})
+"""Tools the `folder` feature switch takes away, made in `keystone.folder`."""
+
+MAKE_AGENT, CHANGE_AGENT = "make_agent", "change_agent"
+OWN_AGENT_TOOLS = frozenset({MAKE_AGENT, CHANGE_AGENT})
+"""Tools the `own_agents` feature switch takes away, made in `keystone.own_agents`."""
+
+MORNING_BRIEF = "morning_brief"
+BRIEF_TOOLS = frozenset({MORNING_BRIEF})
+"""Tools the `brief` feature switch takes away, made in `keystone.brief`."""
 
 READ_NOTES = "read_notes"
 NOTE_TOOLS = frozenset({READ_NOTES})

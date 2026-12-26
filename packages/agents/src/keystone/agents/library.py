@@ -35,6 +35,7 @@ from keystone.context.config import SummarySettings
 from keystone.core.errors import ConfigError, KeystoneError, Location, Problem
 from keystone.core.pack import Pack
 from keystone.core.plugins import ImplSpec, build_impl, import_object
+from keystone.core.principal import DEFAULT_WORKSPACE
 from keystone.core.run import current
 from keystone.core.specparts import Filesystem
 from keystone.core.specs import AgentSpec
@@ -53,9 +54,14 @@ Models = Callable[[Any], BaseChatModel]
 
 
 def _own_files(runtime: Runtime[Any]) -> tuple[str, ...]:
-    """A person's files in the store: nobody else's agent sees them."""
-    person = current(runtime).principal.user_id
-    return ("files", "".join(c if c.isalnum() or c in "-_@+" else f"~{ord(c):x}" for c in person) or "nobody")
+    """A person's files in the store: nobody else's agent sees them, nor that of the same name in another workspace."""
+    person = current(runtime).principal
+    own = _plain(person.user_id) or "nobody"
+    return ("files", own if person.workspace == DEFAULT_WORKSPACE else f"{own}~~{_plain(person.workspace)}")
+
+
+def _plain(name: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_@+" else f"~{ord(c):x}" for c in name)
 
 
 class _Shelf(BackendProtocol):

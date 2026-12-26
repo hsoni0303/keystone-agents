@@ -22,11 +22,23 @@ from keystone.agents.ledger import Ledger, Plan, Suggestion
 from keystone.agents.members import CallOutcome
 from keystone.agents.phases import PIECES
 from keystone.agents.spending import PURSE, Purse
+from keystone.core.depth import DEPTH
 from keystone.core.errors import AnsweredError, PermissionDeniedError
 from keystone.core.mailbox import Letter
 from keystone.core.question import TOLD
 from keystone.core.run import RunContext
-from keystone.core.state import ASKED_BY_AGENT, ELSEWHERE, ENTRY, PAGES_READ, PLANS, SETTLED, SKILLS_READ, TRACE
+from keystone.core.state import (
+    ASKED_BY_AGENT,
+    ELSEWHERE,
+    ENTRY,
+    PAGES_READ,
+    PLANS,
+    SENT,
+    SETTLED,
+    SKILLS_READ,
+    TOLD_BY_AGENT,
+    TRACE,
+)
 from keystone.storage import HeldRuns
 
 
@@ -47,6 +59,9 @@ class Runs(Protocol):
 
     async def team(self, thread: str) -> Builder | None:
         """The agents in the versions the chat's run works with; None: those of now."""
+
+    async def entry(self, thread: str) -> str | None:
+        """The agent the chat's run was put to, where it is known."""
 
     async def forget(self, thread: str) -> None:
         """The chat is deleted."""
@@ -96,6 +111,11 @@ class KeptRuns:
         with self._lock:
             kept = self._kept.get(thread)
         return kept[0].service(TEAM) if kept else None
+
+    async def entry(self, thread: str) -> str | None:
+        with self._lock:
+            kept = self._kept.get(thread)
+        return kept[0].service(ENTRY) if kept else None
 
     async def forget(self, thread: str) -> None:
         self.drop(thread)
@@ -149,6 +169,9 @@ class LastingRuns:
     async def team(self, thread: str) -> Builder | None:
         agents = await self.held.agents(thread)
         return self.editions.of(agents)[0] if agents else None
+
+    async def entry(self, thread: str) -> str | None:
+        return (await self.held.notes(thread) or {}).get(ENTRY)
 
     async def forget(self, thread: str) -> None:
         self.here.drop(thread)
@@ -218,13 +241,14 @@ def notes_of(ctx: RunContext) -> dict[str, Any]:
     """What a run needs to go on elsewhere, beside its results and its checkpoint."""
     said = ctx.services
     return {"person": ctx.principal.hashed_id(), "run_id": ctx.run_id, "question": said.get("question"),
-            "by_agent": bool(said.get(ASKED_BY_AGENT)),
+            "by_agent": bool(said.get(ASKED_BY_AGENT)), TOLD_BY_AGENT: bool(said.get(TOLD_BY_AGENT)),
             "left": ctx.time_left(), "settled": list(said.get(SETTLED, [])),
             "calls": sorted(said.get(RESERVED, [])), "tool_calls": dict(said.get(TOOL_CALLS, {})),
             "writes": dict(said.get(WRITES, {})), "pieces": dict(said.get(PIECES, {})),
             "pages_read": list(said.get(PAGES_READ, [])),
             "skills_read": list(said.get(SKILLS_READ, [])),
             "elsewhere": dict(said.get(ELSEWHERE, {})), "told": list(said.get(TOLD, [])),
+            SENT: list(said.get(SENT, [])), DEPTH: said.get(DEPTH),
             ENTRY: said.get(ENTRY), TRACE: said.get(TRACE),
             PURSE: said[PURSE].model_dump(mode="json") if PURSE in said else None,
             "letters": {call: [asdict(letter) for letter in letters] for call, letters in ctx.mailbox.unread().items()},
@@ -236,11 +260,13 @@ def restore(ctx: RunContext, notes: dict[str, Any]) -> None:
     ctx.run_id = notes["run_id"]
     ctx.deadline = None if notes["left"] is None else time.monotonic() + notes["left"]
     ctx.services |= {"question": notes["question"], ASKED_BY_AGENT: notes.get("by_agent", False),
+                     TOLD_BY_AGENT: notes.get(TOLD_BY_AGENT, False),
                      SETTLED: notes["settled"], WRITES: notes["writes"], PIECES: notes.get("pieces", {}),
                      RESERVED: set(notes["calls"]), TOOL_CALLS: notes["tool_calls"],
                      PAGES_READ: notes["pages_read"], SKILLS_READ: notes.get("skills_read", []),
                      ELSEWHERE: notes.get("elsewhere", {}),
-                     TOLD: notes.get("told", []), ENTRY: notes.get(ENTRY), TRACE: notes.get(TRACE),
+                     TOLD: notes.get("told", []), SENT: notes.get(SENT, []), ENTRY: notes.get(ENTRY),
+                     TRACE: notes.get(TRACE), DEPTH: notes.get(DEPTH),
                      PURSE: Purse.kept(notes.get(PURSE)),
                      PLANS: {call: _plan_from(kept) for call, kept in notes["plans"].items()}}
     for call, letters in notes["letters"].items():

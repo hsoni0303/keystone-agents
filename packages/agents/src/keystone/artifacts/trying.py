@@ -11,11 +11,10 @@ from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from typing import Protocol, runtime_checkable
 
-from pydantic import BaseModel, Field
-
 from keystone.artifacts.material import Material
 from keystone.artifacts.page_data import varied
 from keystone.artifacts.pages import App, build, lines_before_script
+from keystone.computer.pages import Seen
 from keystone.core.errors import KeystoneError
 from keystone.verify.protocols import Grading, Issue
 
@@ -23,20 +22,6 @@ log = logging.getLogger("keystone.artifacts")
 MOST_SAID = 5
 _BLANKS = re.compile(r"\bundefined\b|\bNaN\b|\[object \w+\]|\bInvalid Date\b")
 _NUMBER = re.compile(r"\d(?:[\d.,]*\d)?")
-
-
-class Failure(BaseModel):
-    message: str
-    line: int | None = None
-    """Of what stands in the page's frame."""
-
-
-class Seen(BaseModel):
-    """What came of opening a page and using its fields and buttons."""
-
-    errors: list[Failure] = Field(default_factory=list)
-    lines: list[str] = Field(default_factory=list)
-    """Every line a reader saw, a table's cells each by itself."""
 
 
 @runtime_checkable

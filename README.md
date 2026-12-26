@@ -70,7 +70,7 @@ checkout:
 ```bash
 git clone https://github.com/hsoni0303/keystone-agents.git
 cd keystone-agents
-pip install -e packages/core -e packages/verify -e packages/agents
+pip install -e packages/core -e packages/verify -e packages/computer -e packages/agents
 ```
 
 Give an agent a function and ask it something. Change `base_url`, `model` and `api_key` to those of your model:
@@ -186,7 +186,7 @@ keystone ask -p examples/shop "Which store had the most revenue this week, and w
 
 The top of each `keystone.yaml` says what to install and what to try.
 
-## Three packages
+## Five packages
 
 They are in one repository, are installed separately and share the name `keystone` in your imports.
 
@@ -194,9 +194,21 @@ They are in one repository, are installed separately and share the name `keyston
 |---|---|---|
 | [`keystone-core`](packages/core/README.md) | Holds results, so that an answer cites its figures by reference and code writes them | |
 | [`keystone-verify`](packages/verify/README.md) | Checks a text against the data it was written from, with or without an agent | core |
-| [`keystone-agents`](packages/agents/README.md) | Agents, teams and everything else on this page | core, verify |
+| [`keystone-voice`](packages/voice/README.md) | Hears people, reads answers aloud, and holds live calls | core |
+| [`keystone-computer`](packages/computer/README.md) | A browser, a terminal and a screen for an agent, which its person can watch and take over | core |
+| [`keystone-agents`](packages/agents/README.md) | Agents, teams and everything else on this page | core, verify, computer; voice for calls and the server |
+
+Two more things go with them:
+
+- [`demo/`](demo/README.md) is a whole project: the office of a small festival, with tickets, stalls, volunteers and a
+  budget.
+- [keystone-frontend](https://github.com/hsoni0303/keystone-frontend) is a web app for the server. Take all of it, or
+  only the parts you want.
 
 ## Install only what you use
+
+With voice or the server, install `-e packages/voice` as well: these packages are not on PyPI yet, so `pip` finds them
+only in the checkout.
 
 | For | Install | Also needs |
 |---|---|---|
@@ -223,9 +235,11 @@ They are in one repository, are installed separately and share the name `keyston
   settings were tuned on open ones. `provider: openai` in the examples means a server with an OpenAI-compatible API,
   not OpenAI itself.
 - **Not tried with real accounts yet:** Gmail, Google Calendar, Microsoft 365, Telegram and Langfuse.
-- **No web page is included.** The server speaks AG-UI; the front end is yours.
-- **The automated tests cover part of the code:** the arithmetic, the number checks, reading tables, approvals, and
-  picking up background work after a crash. They call no model. To check an example's evaluation cases, also without
+- **No web page is in these packages.** The server speaks AG-UI: use
+  [keystone-frontend](https://github.com/hsoni0303/keystone-frontend), or a front end of yours.
+- **The automated tests cover part of the code:** the arithmetic, the number checks, reading files and tables, making
+  files, approvals, teams, chat apps, mail, standing agents, memory, and picking up background work after a crash. They
+  call no model, and use no real mailbox, database, container or browser. To check an example's evaluation cases, also without
   a model:
 
   ```bash
@@ -239,7 +253,7 @@ They are in one repository, are installed separately and share the name `keyston
 ## Contributing
 
 ```bash
-pip install -e packages/core -e packages/verify -e "packages/agents[all]"
+pip install -e packages/core -e packages/verify -e packages/voice -e packages/computer -e "packages/agents[all]"
 pip install --group dev
 pytest
 ```

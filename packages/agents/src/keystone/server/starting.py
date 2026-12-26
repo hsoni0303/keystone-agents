@@ -3,13 +3,16 @@ is gone."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from ag_ui.core import BaseEvent, ResumeEntry, RunAgentInput, UserMessage
 
+from keystone.agents.unattended import from_client
+from keystone.channels import HANDED_ON
 from keystone.core.principal import Principal, kept_person, thread_key
 from keystone.core.state import BY_AGENT
-from keystone.server.agui import KeystoneAGUIAgent
+from keystone.server.agui import KeystoneAGUIAgent, asked_by_agent
 from keystone.server.auth import AuthProvider, person_again
 from keystone.server.queue import Queued
 from keystone.server.run import Run
@@ -42,6 +45,8 @@ class Starts:
         self.interrupt_outcome = interrupt_outcome
         self.chats: Chats
         """The list of chats (it needs the queue, which needs these starts)."""
+        self.answers: Callable[[Principal, RunAgentInput], Awaitable[RunAgentInput]] | None = None
+        """Told of each request before it starts: an answer to a standing agent goes on as its run."""
 
     async def _agent(self, name: str, principal: Principal) -> KeystoneAGUIAgent:
         await self.keystone.prepare()
@@ -51,20 +56,27 @@ class Starts:
 
     async def asked(self, name: str, principal: Principal, asked: RunAgentInput, *, limited: bool = True) -> Run:
         """`limited`: refused when the person has as many going as they may; else it only counts for the others."""
+        if limited:
+            asked = asked.model_copy(update={"forwarded_props": from_client(asked.forwarded_props)})
+        asked = await self.answers(principal, asked) if self.answers is not None else asked
         chat = await self.chats.open(name, principal, asked)
         agent = await self._agent(name, principal)
         agent.incognito = chat.incognito
         run = await self.runs.start((thread_key(principal, asked.thread_id), asked.run_id), agent.run(asked),
                                     agent=name, leaving=agent.leaving, hand_over=agent.hand_over,
-                                    person=kept_person(principal), request=_kept(asked), limited=limited)
-        agent.gone = lambda: run.handed_over
+                                    person=kept_person(principal), request=_kept(asked), limited=limited,
+                                    by_agent=asked_by_agent(asked))
+        self._tied(agent, run)
         await self.chats.begun(chat, principal, asked, run)
         return run
 
     async def queued(self, item: Queued, principal: Principal) -> Run:
         return await self.asked(item.agent, principal, run_input(
-            item.thread_id, item.run_id, own_question(item.id, item.text, BY_AGENT if item.by_agent else None),
-            props={"incognito": True} if item.incognito else {}))
+            item.thread_id, item.run_id,
+            UserMessage(id=item.instead, role="user", content=item.text) if item.instead else
+            own_question(item.id, item.text, BY_AGENT if item.by_agent else None),
+            props=({"incognito": True} if item.incognito else {}) | ({"depth": item.depth} if item.depth else {})
+            | ({HANDED_ON: True} if item.instead else {})))
 
     async def again(self, record: RunRecord, before: list[BaseEvent]) -> Run | None:
         """Go on with a run after these events; None when its person must sign in first."""
@@ -77,8 +89,12 @@ class Starts:
         run = await self.runs.start(record.key, agent.carry_on(RunAgentInput.model_validate(record.request), before),
                                     agent=record.agent, leaving=agent.leaving, hand_over=agent.hand_over,
                                     before=before, person=record.person, request=record.request)
-        agent.gone = lambda: run.handed_over
+        self._tied(agent, run)
         return run
+
+    def _tied(self, agent: KeystoneAGUIAgent, run: Run) -> None:
+        agent.gone = lambda: run.handed_over
+        agent.ours = lambda: self.runs.still_ours(run)
 
     async def person(self, kept: dict[str, Any]) -> Principal | None:
         return await person_again(self.provider, kept)

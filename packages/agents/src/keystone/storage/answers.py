@@ -50,8 +50,9 @@ class AnswerStore(Protocol):
         """The oldest first."""
         ...
 
-    async def bad(self, workspace: str, *, limit: int = PAGE, after: Place | None = None) -> list[AnswerRecord]:
-        """Those with a score that is not good, the newest first."""
+    async def bad(self, workspace: str, *, sent_back: bool = False, limit: int = PAGE, after: Place | None = None
+                  ) -> list[AnswerRecord]:
+        """Those with a score that is not good, the newest first. `sent_back`: and those a check sent back."""
         ...
 
     async def marks(self, agent: str, since: datetime, until: datetime) -> Marks:
@@ -63,7 +64,8 @@ class AnswerStore(Protocol):
         ...
 
     async def graded(self, run_id: str, left: Sequence[str]) -> None:
-        """These rules are still due, once whoever has it must have given up; none: it is done with."""
+        """These rules are still due, once whoever has it must have given up; none: it is done with, and so is what the
+        answer had read."""
         ...
 
     async def to_send(self, most: int) -> list[tuple[AnswerRecord, Score]]:
@@ -126,9 +128,11 @@ class AnswersHere:
     async def of_chat(self, thread: str) -> list[AnswerRecord]:
         return sorted((a for a in self._answers.values() if a.thread == thread), key=lambda a: a.created_at)
 
-    async def bad(self, workspace: str, *, limit: int = PAGE, after: Place | None = None) -> list[AnswerRecord]:
+    async def bad(self, workspace: str, *, sent_back: bool = False, limit: int = PAGE, after: Place | None = None
+                  ) -> list[AnswerRecord]:
         bad = {s.run_id for s in self._scores.values() if not (s.good or s.withdrawn)}
-        return paged((a for a in self._answers.values() if a.run_id in bad and a.workspace == workspace),
+        return paged((a for a in self._answers.values() if a.workspace == workspace and (
+            a.run_id in bad or (sent_back and a.sent_back))),
                      lambda a: (a.created_at, a.run_id), limit, after)
 
     async def marks(self, agent: str, since: datetime, until: datetime) -> Marks:
@@ -148,7 +152,8 @@ class AnswersHere:
 
     async def graded(self, run_id: str, left: Sequence[str]) -> None:
         if found := self._answers.get(run_id):
-            self._answers[run_id] = found.model_copy(update={"due": list(left)})
+            self._answers[run_id] = found.model_copy(
+                update={"due": list(left)} | ({} if left else {"evidence": ""}))
 
     async def to_send(self, most: int) -> list[tuple[AnswerRecord, Score]]:
         waiting = [s for key, s in self._scores.items() if key not in self._sent]
@@ -209,11 +214,13 @@ class LastingAnswers:
     async def of_chat(self, thread: str) -> list[AnswerRecord]:
         return await self._all("thread = %s ORDER BY created_at", (thread,))
 
-    async def bad(self, workspace: str, *, limit: int = PAGE, after: Place | None = None) -> list[AnswerRecord]:
+    async def bad(self, workspace: str, *, sent_back: bool = False, limit: int = PAGE, after: Place | None = None
+                  ) -> list[AnswerRecord]:
         page, place = newest("created_at", limit, after, id="run_id")
         return await self._all(
-            "workspace = %s AND EXISTS (SELECT 1 FROM keystone_score s WHERE s.run_id = keystone_answer.run_id "
-            f"AND NOT s.good AND NOT s.withdrawn){page}", (workspace, *place))
+            "workspace = %s AND (EXISTS (SELECT 1 FROM keystone_score s WHERE s.run_id = keystone_answer.run_id "
+            "AND NOT s.good AND NOT s.withdrawn) OR (%s AND coalesce(body::jsonb->'sent_back', '[]') <> '[]'))"
+            f"{page}", (workspace, sent_back, *place))
 
     async def marks(self, agent: str, since: datetime, until: datetime) -> Marks:
         (row,) = await self.storage.rows(
@@ -233,7 +240,9 @@ class LastingAnswers:
         return sorted(found, key=lambda a: a.created_at)
 
     async def graded(self, run_id: str, left: Sequence[str]) -> None:
-        await self.storage.do("UPDATE keystone_answer SET due = %s WHERE run_id = %s", (list(left), run_id))
+        await self.storage.do("UPDATE keystone_answer SET due = %s, body = CASE WHEN %s THEN body "
+                              "ELSE jsonb_set(body::jsonb, '{evidence}', '\"\"') END WHERE run_id = %s",
+                              (list(left), bool(left), run_id))
 
     async def to_send(self, most: int) -> list[tuple[AnswerRecord, Score]]:
         rows = await self.storage.rows(

@@ -36,7 +36,9 @@ CHAT_SEARCH = "chat_search"
 OTHER_AGENTS = "a2a"
 STANDING = "standing"
 CHANNELS = "channels"
+DEPTH = "depth"
 BINDERS = "binders"
+OWN_AGENTS = "own_agents"
 SHARES = "shares"
 NOTES = "notes"
 SKILLS = "skills"
@@ -44,7 +46,7 @@ PREFERENCES = "preferences"
 NOTICES = "notices"
 TOGETHER = "together"
 BRIEF = "brief"
-TODOS = "todos"
+TODOS, FOLDER = "todos", "folder"
 MAIL, CALENDAR, ACCOUNTS = "mail", "calendar", "accounts"
 RULES = "rules"
 VOICE, CALLS = "voice", "calls"
@@ -56,7 +58,8 @@ FEEDBACK_REVIEW = "feedback_review"
 JUDGES = "judges"
 SPENDING = "spending"
 ADVISOR, RUBRIC, SOURCES, RESEARCH = "advisor", "rubric", "sources", "research"
-BY_SECTION = (CHANNELS, BINDERS, SHARES, NOTES, SKILLS, PREFERENCES, NOTICES, BRIEF, TODOS, VOICE, CHAT_APPS)
+BY_SECTION = (CHANNELS, BINDERS, SHARES, NOTES, SKILLS, PREFERENCES, NOTICES, BRIEF, TODOS, FOLDER, VOICE,
+              CHAT_APPS, OWN_AGENTS)
 """Features that are used where the project has their section, or an agent their tools: their service says."""
 PARTS = ("browser", "terminal", "screen")
 NO_COMPUTER = "no agent here has `computer:`"
@@ -70,7 +73,9 @@ NOT_USED = {
     KNOWLEDGE: "no agent here has a collection to search",
     OTHER_AGENTS: "no agent here is served to other agents or has one elsewhere in its team",
     CHANNELS: "the project has no `channels:`, and no agent the tool open_thread",
+    DEPTH: "the project has no `depth:`",
     BINDERS: "the project has no `binders:`",
+    OWN_AGENTS: "the project has no `own_agents:`",
     SHARES: "the project has no `shares:`",
     NOTES: "the project has no `notes:`, and no agent the tool read_notes",
     SKILLS: "the project has no `skills:`, and no agent the tool skill",
@@ -79,6 +84,7 @@ NOT_USED = {
     TOGETHER: "no agent here leads a team with `together:`",
     BRIEF: "the project has no `brief:`, or no `notices:` to tell it by",
     TODOS: "the project has no `todos:`, and no agent the tool add_todo",
+    FOLDER: "the project has no `folder:`, and no agent the tool save_data or open_file",
     **dict.fromkeys((MAIL, CALENDAR), "the project has no `connectors:` with a provider for it"),
     ACCOUNTS: "the project has no `connectors:` with a provider, and no MCP server with `sign_in:`",
     RULES: "the project has no `approvals:`",
@@ -103,6 +109,12 @@ class Capability(BaseModel):
     id: str
     on: bool
     reason: str | None = None
+    keep_days: float | None = None
+    """How long its files are kept, where they are removed after a while."""
+    steps: list[str] | None = None
+    """The names a question may give as its `depth`."""
+    parts: list[str] | None = None
+    """What of it is on that a project has only when it asks for it."""
 
 
 def _feature(name: str, features: Features) -> Capability:
@@ -136,6 +148,7 @@ def _used(keystone: Keystone, config: ServerConfig) -> set[str]:
     by_project = {COMPUTER: parts, RULES: keystone.features.approvals and keystone.rules,
                   **{part: keystone.services.get(part) for part in BY_SECTION},
                   AGENT_EDITING: config.agent_editors, CHAT_SEARCH: config.search_chats, JUDGES: seen.judges,
+                  DEPTH: keystone.builder.depths,
                   FEEDBACK: seen.feedback, FEEDBACK_REVIEW: _readers(keystone), SPENDING: keystone.spending}
     connectors = keystone.services.get("connectors")
     voice = keystone.services.get("voice")
@@ -146,17 +159,23 @@ def _used(keystone: Keystone, config: ServerConfig) -> set[str]:
 
 
 def capabilities(keystone: Keystone, config: ServerConfig, principal: Principal) -> list[Capability]:
-    """Every feature for this person: the app's switches, what is used here, the pack's files, then the roles each
-    feature needs."""
+    """Every feature for this person: the app's switches, what is used here, the pack's files, the project's own
+    (`Keystone.own_features`), then the roles each feature needs."""
     used, always = _used(keystone, config), partial(Capability, on=True)
     found = [always(id=CHAT), *(_feature(name, keystone.features) for name in Features.model_fields),
              always(id=COMPUTER), always(id=RULES), always(id=APPS), *_pack_files(keystone), always(id=AGENT_EDITING),
-             always(id=FEEDBACK_REVIEW), always(id=CHAT_SEARCH), always(id=ACCOUNTS)]
+             always(id=DEPTH, steps=list(keystone.builder.depths) or None), always(id=FEEDBACK_REVIEW),
+             always(id=CHAT_SEARCH), always(id=ACCOUNTS)]
+    for name, off in keystone.own_features.items():
+        found.append(Capability(id=name, on=(why := off(principal)) is None, reason=why))
+    kept = {FILES: keystone.attachments.config.keep_days, ARTIFACTS: keystone.artifacts.config.keep_days}
     by_role = {AGENT_EDITING: config.agent_editors, FEEDBACK_REVIEW: _readers(keystone)}
     for item in found:
+        item.keep_days = kept.get(item.id)
+        item.parts = _parts_on(keystone, item.id) if item.on else None
         if item.id in NOT_USED and item.id not in used:
             item.on, item.reason = False, item.reason or NOT_USED[item.id]
-        if item.id == MEMORY and not keystone.memory.knows(principal):
+        if item.id in (MEMORY, FOLDER) and not keystone.memory.knows(principal):
             item.on, item.reason = False, item.reason or "nobody is signed in"
         if item.id == ACCOUNTS and item.on and not own_accounts(keystone, {f.id for f in found if f.on}):
             item.on, item.reason = False, "none that can be connected here is on for you"
@@ -164,6 +183,20 @@ def capabilities(keystone: Keystone, config: ServerConfig, principal: Principal)
             if item.on and roles and not set(roles) & principal.roles:
                 item.on, item.reason = False, f"needs the role {' or '.join(roles)}"
     return found
+
+
+def _parts_on(keystone: Keystone, feature: str) -> list[str] | None:
+    """The optional parts of a feature that are on here, for a client to show or hide."""
+    if feature == STANDING and (standing := keystone.services.get(STANDING)) is not None:
+        there = {"try": standing.config.try_run, "fewer": standing.config.fewer, "webhook": standing.config.webhooks,
+                 "updates": standing.feeds}
+    elif feature == OWN_AGENTS:
+        there = {"team": keystone.services[OWN_AGENTS].config.team}
+    elif feature == RULES:
+        there = {"from_chat": keystone.rules.config.from_chat}
+    else:
+        return None
+    return [name for name, on in there.items() if on]
 
 
 def own_accounts(keystone: Keystone, on: Collection[str]) -> list[str]:

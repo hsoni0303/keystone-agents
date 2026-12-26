@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from keystone.core.errors import KeystoneError, Location, Problem, require_extra
 from keystone.core.plugins import build_impl
 from keystone.core.project import settings_of
-from keystone.observability.answers import Answers
+from keystone.observability.answers import Answers, noted_wrong
 from keystone.observability.chores import DAILY, Chore
 from keystone.observability.config import FeedbackConfig, ObservabilityConfig
 from keystone.observability.grading import Grading, judges_of
@@ -52,6 +52,10 @@ class Observability:
         if self.answers is not None:
             self.watchers.append(self.answers)
             keystone.on_end.append(self.answers.keep)
+            if self.config.feedback is not None and self.config.feedback.tell_agents:
+                keystone.on_run.append(self.answers.tell)
+                keystone.builder.notes.append(noted_wrong)
+                keystone.builder.forget()
         keystone.services[SERVICE] = self
         keystone.on_close.append(self.sent)
 
@@ -132,6 +136,9 @@ class Observability:
             self.logs.leave()
         if self.answers is not None:
             self.keystone.on_end.remove(self.answers.keep)
+            if self.answers.tell in self.keystone.on_run:
+                self.keystone.on_run.remove(self.answers.tell)
+                self.keystone.builder.notes.remove(noted_wrong)
             self.answers.leave()
         self.keystone.on_close.remove(self.sent)
         self.keystone.services.pop(SERVICE, None)

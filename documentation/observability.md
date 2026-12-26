@@ -121,9 +121,9 @@ The label `agent` is `none` for model calls beside a run (naming a chat, sorting
 {"time": "2026-05-04T09:12:31.402+00:00", "level": "info", "logger": "keystone.work", "message": "tool called", "service": "keystone", "run": "…", "chat": "…", "agent": "librarian", "trace_id": "…", "kind": "tool", "name": "monthly_loans", "outcome": "ok", "ms": 3}
 ```
 
-Questions and answers are never logged. Secrets are taken out of each line: those your settings and environment hold, wherever they turn up, and whatever has the shape of a key or a token. A secret that is neither known nor looks like one can't be found, so don't log what you wouldn't show.
+Questions and answers are never logged. When a tool breaks, its exception is, words and trace: raise it with words that hold nothing of what was asked or found. Secrets are taken out of each line: those your settings and environment hold, wherever they turn up, and whatever has the shape of a key or a token. A secret that is neither known nor looks like one can't be found, so don't log what you wouldn't show.
 
-What people search for stays out of the log: lines of `httpx`, `mcp` and `urllib3` that would hold whole addresses or messages are left out, unless your app sets the level of those loggers itself.
+What people search for stays out of the log: lines of `httpx`, `mcp`, `urllib3` and the clients of Anthropic, OpenAI and Groq that would hold whole addresses or messages are left out, unless your app sets the level of those loggers itself.
 
 | `logs:` | Default | What it does |
 |---|---|---|
@@ -146,7 +146,9 @@ What people search for stays out of the log: lines of `httpx`, `mcp` and `urllib
 
 `{answer}` is the id of the answer's message in your app, or the run's id. Only its own person can rate an answer. A reviewer sees what was asked and answered, not by whom; nobody is a reviewer until you name a role. Tell your people that this is so. `wrong` says in few words what speaks against an answer, and [`keystone eval collect`](evals.md#from-a-wrong-answer-to-a-case) makes test cases of them.
 
-- **Taken back is gone:** the note and the reasons are deleted, not only hidden.
+- **What the checks sent back** is a sign of trouble too, though the person never saw it. `GET /review?sent_back=true` lists those answers as well; `sent_back` names the checks. `keystone eval collect --sent-back` makes cases of them.
+- **Tell the agent at once:** with `feedback: {tell_agents: true}`, the note a person writes against an answer goes along with their next question in that chat. Without it, only people read it.
+- **Taken back is gone:** the note and the reasons are deleted, not only hidden, and so is the score in Langfuse. A trace can't be changed: with `traces: {content: true}`, a note that went out with one stays where your traces are kept, until they are deleted there.
 - **An incognito chat:** its answers can be rated, but neither the question, the answer nor what was read is kept for it. A reviewer sees only what the person wrote in the note.
 
 ## Judges

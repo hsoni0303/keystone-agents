@@ -19,8 +19,8 @@ from keystone.core.strict import Strict
 
 SHARE = "share_"
 Relation = Literal["highest", "lowest", "more", "less", "same", "share_all", "share_nearly_all", "share_most",
-                   "share_about_half", "share_a_minority", "share_few", "share_none", "part_of", "same_thing", "rising",
-                   "falling", "did"]
+                   "share_about_half", "share_a_minority", "share_few", "share_none", "count", "part_of",
+                   "same_thing", "rising", "falling", "did"]
 
 
 def is_reference(text: str) -> bool:
@@ -88,21 +88,22 @@ class Claim(Strict):
         "rising, falling: every step from the first figure to the last goes that way. "
         "share_...: a share said in a word: all, nearly_all (from 90%), most (over 50%), about_half, a_minority, few "
         "(to 10%), none; of a whole, or of a list's rows ('most branches are open late'). "
+        "count: how many of a list's rows are so ('the only two', '7 of the 20'). "
         "part_of: a part and its whole, both given ('six of the eleven'). "
         "same_thing: figures given as one thing's, from more than one place. "
         "did: something was done for the person"))
     figures: Refs = Field(default_factory=list, description=(
         "the figures it rests on. highest, lowest, rising, falling: cells of one column, {q1.rows[0].price}. share: "
-        "one in %, or the part and its whole. same_thing: what names the thing, then its figures. did: the record, "
-        "{art1}"))
+        "one in %, or the part and its whole. count: the number the words say. same_thing: what names "
+        "the thing, then its figures. did: the record, {art1}"))
     in_order: bool = Field(False, description="highest, lowest: the words also rank the figures in the order given")
     among: Refs = Field(default_factory=list, description="highest, lowest: more lists the ranking covers")
     excluding: Refs = Field(default_factory=list, description="highest, lowest: rows the words leave out")
-    rows: Ref | None = Field(None, description="a share of a list's rows: the column it is about, {q1.rows.price}")
+    rows: Ref | None = Field(None, description="share, count: the list's column it is about, {q1.rows.price}")
     rows_are: Literal["more", "less", "same"] | None = Field(None, description=(
-        "a share of a list's rows: how each counted row compares with `than`"))
+        "share, count: how each counted row compares with `than`"))
     than: OrZero = Field(None, description=(
-        "a share of a list's rows: what each is compared with, a figure, a limit (2) or, for `same`, a word of the "
+        "share, count: what each is compared with, a figure, a limit (2) or, for `same`, a word of the "
         "column (Studio); left out: zero"))
 
 
@@ -139,6 +140,12 @@ class Report(Strict):
     @classmethod
     def _one_question(cls, value: Any) -> Any:
         return [value] if isinstance(value, str) else value
+
+
+class Handed(Strict):
+    """What a piece of a phase hands in: the phase's fields, which are added to it, and nothing that nobody reads."""
+
+    caveats: list[str] = Field(default_factory=list, description=CAVEATS)
 
 
 class HandOff(Strict):

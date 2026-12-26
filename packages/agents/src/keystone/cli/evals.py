@@ -217,10 +217,13 @@ def collect(file: Annotated[Path, typer.Argument(help="the file of cases they ar
                                                                       "project's own `storage:`)")] = None,
             token_env: TokenOption = None,
             workspace: Annotated[str, typer.Option(help="whose answers, from the project's storage")] = "default",
-            most: Annotated[int, typer.Option(min=1, help="answers looked at, the newest first")] = 100) -> None:
+            most: Annotated[int, typer.Option(min=1, help="answers looked at, the newest first")] = 100,
+            sent_back: Annotated[bool, typer.Option("--sent-back", help="also answers of which a check refused a "
+                                                                        "draft")] = False) -> None:
     """Make cases of the answers that people or judges found wrong. What a right answer holds is for you to write."""
     with _problems_told():
-        found = asyncio.run(_server(server, token_env).faults(most) if server else _faults(project, workspace, most))
+        found = asyncio.run(_server(server, token_env).faults(most, sent_back=sent_back) if server else
+                            _faults(project, workspace, most, sent_back=sent_back))
         new = to_draft(found, ids_in(file))
         if new:
             _write(file, with_drafts(file, new))
@@ -229,7 +232,7 @@ def collect(file: Annotated[Path, typer.Argument(help="the file of cases they ar
                                                       if new else ""))
 
 
-async def _faults(project: Path | None, workspace: str, most: int) -> list[Fault]:
+async def _faults(project: Path | None, workspace: str, most: int, *, sent_back: bool) -> list[Fault]:
     ks = Keystone.from_project(load_project(project))
     try:
         if ks.storage is None:
@@ -237,7 +240,8 @@ async def _faults(project: Path | None, workspace: str, most: int) -> list[Fault
         if (observed := observe(ks)) is None or observed.answers is None:
             raise ConfigError("the project keeps no answers", fix="switch on `observability.feedback`")
         reader = Principal(user_id="keystone", workspace=workspace)
-        return [Fault.model_validate(one) for one in await observed.answers.reviews(reader, most)]
+        return [Fault.model_validate(one) for one in
+                await observed.answers.reviews(reader, most, sent_back=sent_back)]
     finally:
         await ks.close()
 

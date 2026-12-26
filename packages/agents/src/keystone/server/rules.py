@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from keystone.core.check import team
 from keystone.core.errors import NotFoundError
-from keystone.core.principal import Principal
+from keystone.core.principal import Principal, public_thread
 from keystone.core.ruling import May, Rule, RuleError
 from keystone.core.tooling import meta_of, parameters_of
 from keystone.server.capabilities import RULES, requires
@@ -31,7 +31,7 @@ class New(BaseModel):
 
 
 def _shown(rule: Rule) -> dict[str, Any]:
-    return rule.model_dump(mode="json", exclude={"owner"})
+    return rule.model_dump(mode="json", exclude={"owner"}) | {"chat": public_thread(rule.chat) if rule.chat else None}
 
 
 def _arguments(tool: BaseTool) -> list[str]:
@@ -73,6 +73,15 @@ def rule_routes(app: FastAPI, keystone: Keystone) -> None:
         if unknown := sorted(set(body.where) - set(_arguments(there[body.tool][0]))):
             raise RuleError(f"'{body.tool}' has no argument '{unknown[0]}'")
         return _shown(await keystone.rules.make(person, body.tool, body.may, body.where))
+
+    _one_routes(app, keystone)
+
+
+def _one_routes(app: FastAPI, keystone: Keystone) -> None:
+    @app.post("/rules/{id}/keep")
+    async def keep(id: str, person: Person) -> dict[str, Any]:
+        """A rule found in what they said in a chat counts everywhere from now on. Deleting it dismisses it."""
+        return _shown(await keystone.rules.keep(person, id))
 
     @app.delete("/rules/{id}")
     async def delete(id: str, person: Person) -> dict[str, bool]:

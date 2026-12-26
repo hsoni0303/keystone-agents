@@ -30,12 +30,12 @@ DASH = r"\-\u2010\u2011\u2012\u2013\u2014\u2212"
 """Every dash a writer types, for use inside a pattern's brackets."""
 _SCALE = re.compile(rf"\s?({'|'.join(sorted(SCALES, key=len, reverse=True))})\b")
 _UNITS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("percent", re.compile(r"\s?%|\s?(?:percent|per cent|pct|percentage points?|points?|pp)\b", re.IGNORECASE)),
+    ("percent", re.compile(r"\s?%|\s?(?:percent|per cent|pct|percentage points?|points?|pts?|pp)\b", re.IGNORECASE)),
     ("days", re.compile(rf"[\s{DASH}]?days?\b", re.IGNORECASE)),
     ("money", re.compile(rf"\s?(?:{SIGN_AFTER}|(?:(?P<code>{CURRENCY_CODES})|(?P<name>{_CURRENCY_WORDS})s?)\b)")))
-_CODE_BEFORE = re.compile(rf"\b(?P<code>{CURRENCY_CODES})\s?$")
-LONGEST_CODE = max(map(len, CURRENCIES)) + 1
-"""With the space after it: how far before a number its currency is looked for."""
+_CODE_BEFORE = re.compile(rf"\b(?P<code>{CURRENCY_CODES}|Rs)\.?\s?$")
+LONGEST_CODE = max(map(len, CURRENCIES)) + 2
+"""With the dot and the space after it: how far before a number its currency is looked for."""
 _MONTH = r"(?:(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b\.?|(?-i:May|MAY)\b|" \
          r"(?:january|february|march|april|june|july|august|september|october|november|december)\b)"
 _WEEKDAY = r"(?:(?:mon|tues?|wed|thur?s?|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b\.?,?\s+)"
@@ -44,7 +44,7 @@ _JOINED = rf"\s*(?:[{DASH}/&]|,?\s*(?:and|to|or|until|till|through)\b)\s*"
 _DAYS = rf"{_DAY}(?:(?:,\s*{_DAY}){{0,{MOST_JOINED}}}{_JOINED}{_WEEKDAY}?{_DAY}){{0,{MOST_JOINED}}}"
 _YEAR = r"(?:,?\s+\d{4}\b)"
 _NAMED = ("week|part|step|page|section|row|line|option|question|phase|chapter|version|table|appendix|band|tier|stage|"
-          "level|scenario|rule|item")
+          "scenario|rule|item")
 DATES = re.compile(
     rf"\b\d{{4}}([{DASH}/.])\d{{1,2}}\1\d{{1,2}}\b|\b(?:19|20)\d\d[{DASH}](?:0[1-9]|1[0-2])\b(?![.,]\d)"
     rf"|\b\d{{1,2}}([{DASH}/.])\d{{1,2}}\2(?:\d{{4}}|\d{{2}})\b"
@@ -53,14 +53,21 @@ DATES = re.compile(
     rf"|\b{_WEEKDAY}{_DAY}(?:{_JOINED}{_WEEKDAY}{_DAY})+"
     r"|\b\d{1,2}:\d{2}\b", re.IGNORECASE)
 """A day, or several that share a month ("Mon 21 to Tue 22 December", "Dec 21-22, 2026"), and a time of day."""
-NAMED = re.compile(rf"\b(?:{_NAMED})s?\s+\d{{1,3}}\b(?:{_JOINED}\d{{1,3}}\b)*(?![.,]\d|\s?%)", re.IGNORECASE)
-"""A number that names its thing: "week 52", "rows 1-5"."""
+NAMED = re.compile(rf"\b(?:(?:{_NAMED})s?\s+\d{{1,3}}\b(?:{_JOINED}\d{{1,3}}\b)*|levels?\s+1?\d\b(?:{_JOINED}1?\d\b)*)"
+                   r"(?![.,]\d|\s?%)", re.IGNORECASE)
+"""A number that names its thing: "week 52", "rows 1-5". A level of 95 is measured."""
 RATE_BASE = re.compile(r"\b(?:per|(?:for|in|out of|of) every)[\s-]+(?:a\s+)?"
                        r"(?:1[0,]*0|ten|hundred|thousand|million)\b(?![.,]\d|\s?%)", re.IGNORECASE)
 """What a rate is counted over: "per 1,000 loans"."""
 ORDINAL = re.compile(r"^\s*\d{1,2}[.)]\s", re.MULTILINE)
 QUOTED = re.compile(r"\"[^\"\n]{1,80}\"|“[^”\n]{1,80}”|(?<!\w)'[^'\n]{1,60}'(?!\w)")
 """An apostrophe opens no quote: "North's 40 beat South's 30"."""
+_COUNTED = re.compile(r"\b(?:were|are|had|has|have|sold|made|got|only|around|nearly|almost|some|exactly|roughly|"
+                      r"approximately|least|another|counted|received|shipped|total(?:led|ed)?)\s+$", re.IGNORECASE)
+_THINGS = re.compile(r"\s+[a-z]{3,}")
+"""Between the two, a number like a year is one of things: "there were 1950 orders", but not "the 1950 orders"."""
+_POWER = re.compile(r"[eE][+-]?(\d{1,2})\b")
+"""How a program writes a large number: "1e6"."""
 _GLUED = re.compile(r"(?:mins?|hrs?|h|kg|KG|g|km|cm|mm|ml|bps|[^\W\d_]{4,})\b")
 """What is written right on a number and leaves it one: "45min", "300orders". "3rd", "4G" and "2nd" are none."""
 _MONEY_SCALE = re.compile(r"(m|b)\b")
@@ -105,7 +112,8 @@ class TypedFigure:
 
 @lru_cache(maxsize=8)
 def _number(writing: Writing) -> re.Pattern[str]:
-    return re.compile(rf"(?<![\w./])(?<!\d[,:])(?<!//)(?<![A-Za-z][{DASH}])(?P<cur>[{CURRENCY}])?\s?"
+    return re.compile(rf"(?<![^\W_])(?:(?<![./])|(?<=\bRs\.))(?<![^\W_]_)(?<!\d[,:])(?<!//)(?<![A-Za-z][{DASH}])"
+                      rf"(?P<cur>[{CURRENCY}])?\s?"
                       rf"(?P<num>{digits_pattern(writing)})(?![\d:]|/\d|[.,]\d)")
 
 
@@ -150,6 +158,8 @@ def _unit_after(text: str, at: int, quantities: Collection[str]) -> tuple[Kind |
     scale, end = 1.0, at
     if (scaled := _SCALE.match(text, at)) is not None:
         scale, end = SCALES[scaled.group(1)], scaled.end()
+        if len(scaled.group(1)) > 2 and (twice := _SCALE.match(text, end)) is not None and len(twice.group(1)) > 2:
+            scale, end = scale * SCALES[twice.group(1)], twice.end()  # 8 lakh crore
         if (quantity := quantity_word(text, end, quantities)) is not None:
             return "quantity", quantity[0], scale, quantity[1]
     for kind, words in _UNITS:
@@ -161,11 +171,13 @@ def _unit_after(text: str, at: int, quantities: Collection[str]) -> tuple[Kind |
 def _digits(text: str, quantities: Collection[str], writing: Writing) -> list[TypedFigure]:
     found: list[TypedFigure] = []
     for m, one in _in_digits(text, writing):
-        kind, detail, scale, end = _unit_after(text, one.end, quantities)
+        power = _POWER.match(text, one.end)
+        kind, detail, scale, end = _unit_after(text, power.end() if power else one.end, quantities)
+        if power is not None:
+            kind, scale = kind or "scaled", scale * float(f"1{power.group(0)}")
         if m["cur"] and kind is None and scale == 1.0 and (small := _MONEY_SCALE.match(text, end)) is not None:
             scale, end = SCALES[small[1].upper()], small.end()
-        if end < len(text) and end == one.end and (text[end].isalnum() or text[end] == "_") \
-                and _GLUED.match(text, end) is None:
+        if end == one.end and re.compile(r"_*[^\W_]").match(text, end) and _GLUED.match(text, end) is None:
             continue  # part of a word: 3rd, 4G
         start = one.start
         if m["cur"]:
@@ -174,7 +186,8 @@ def _digits(text: str, quantities: Collection[str], writing: Writing) -> list[Ty
         elif (code := _CODE_BEFORE.search(text, max(0, start - LONGEST_CODE), start)) is not None:
             kind, detail, start = "money", code["code"], code.start()
         value = float(one.raw)
-        if kind is None and re.fullmatch(r"\d{4}", text[one.start:one.end]) and 1900 <= value <= 2100:
+        if kind is None and re.fullmatch(r"\d{4}", text[one.start:one.end]) and 1900 <= value <= 2100 \
+                and not (_COUNTED.search(text, max(0, start - 20), start) and _THINGS.match(text, end)):
             continue
         found.append(TypedFigure(text[start:end], start, end, value * scale, kind, detail,
                                  scale * float(10.0 ** -len(one.raw.partition(".")[2]))))
@@ -237,6 +250,8 @@ def typed_figures(text: str, rules: FigureRules | None = None, *, quantities: Co
     masked = mask(masked, MULTIPLES)
     found = [*multiples, *_digits(masked, quantities, writing)]
     for start, end, value in _stated(masked, writing.language):
+        if any(f.start < end and start < f.end for f in found):  # the scale of digits: "5 thousand"
+            continue
         kind, detail, scale, stop = _unit_after(masked, end, quantities)
         found.append(TypedFigure(text[start:stop], start, stop, value * scale, kind, detail))
     also = [re.compile(rf"\b{re.escape(word)}\b", re.IGNORECASE) for word in rules.spelled_also]
@@ -259,6 +274,8 @@ def written_numbers(text: str, display: Display = DEFAULT_DISPLAY) -> set[float]
     for _, one in _in_digits(text, Writing.of(display)):
         value = float(one.raw)
         found |= {value, value * _unit_after(text, one.end, ())[2]}
+        if (power := _POWER.match(text, one.end)) is not None:
+            found.add(value * float(f"1{power.group(0)}"))
     found |= {float(part) for time in _TIME.findall(text) for part in time}
     found |= {minutes for words, minutes in _TIME_WORDS if words.search(text)}
     return found | {value for language in _languages(display) for _, _, value in _stated(text, language)}

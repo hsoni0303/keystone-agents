@@ -19,6 +19,7 @@ from keystone.agents.build import Builder
 from keystone.agents.editing import Editing, with_prompts
 from keystone.agents.editions import Editions
 from keystone.agents.elsewhere import a2a_config, meet
+from keystone.agents.hearing import HearsRules
 from keystone.agents.keeping import KeptRuns, LastingRuns, Runs
 from keystone.agents.making import equip
 from keystone.agents.problems import agent_problems
@@ -28,8 +29,9 @@ from keystone.agents.spending import Spending, SpendingConfig
 from keystone.artifacts import Artifacts, ArtifactsConfig
 from keystone.computer import ComputerConfig, Computers
 from keystone.context import ContextConfig
-from keystone.core.check import flatten, not_installed
+from keystone.core.check import flatten, not_installed, team
 from keystone.core.daynames import unnamed_days
+from keystone.core.depth import DepthStep
 from keystone.core.display import Display
 from keystone.core.errors import ConfigError, Problem
 from keystone.core.features import Features
@@ -69,8 +71,8 @@ from keystone.tools import (
 )
 from keystone.tools.sight import page_reader
 
-SECTIONS_USED = ("models", "context", "mcp", "web", "files", "sandbox", "computer", "artifacts", "knowledge", "storage",
-                 "requests")
+SECTIONS_USED = ("models", "depth", "context", "mcp", "web", "files", "sandbox", "computer", "artifacts", "knowledge",
+                 "storage", "requests")
 SWITCHED_ON = ("approvals", "memory", "spending", "a2a")
 """What a project has only once `keystone.yaml` says something about it."""
 
@@ -110,7 +112,8 @@ class Keystone(Asking, Editing):
                  approvals: ApprovalsConfig | Mapping[str, Any] | None = None,
                  memory: MemoryConfig | Mapping[str, Any] | None = None,
                  spending: SpendingConfig | Mapping[str, Any] | None = None,
-                 computer: ComputerConfig | Mapping[str, Any] | None = None, a2a: Any = None) -> None:
+                 computer: ComputerConfig | Mapping[str, Any] | None = None, a2a: Any = None,
+                 depth: Mapping[str, DepthStep | Mapping[str, Any]] | None = None) -> None:
         folder = Path(root).resolve() if root else Path.cwd()
         self.registry = SpecRegistry({name: with_prompts(spec, folder) for name, spec in _specs(agents).items()},
                                      check=partial(agent_problems, self), trial=self._unbuildable)
@@ -118,11 +121,7 @@ class Keystone(Asking, Editing):
         self.entry = [entry] if isinstance(entry, str) else list(entry or [])
         self.pack = load_pack(pack) if isinstance(pack, str | Path) else pack
         self.features = as_settings(Features, features)
-        pages = None if web is None or isinstance(web, WebSearch) else as_settings(WebConfig, web)
-        self.web_search = web if isinstance(web, WebSearch) else WebSearch(pages.search) if pages and pages.search \
-            else None
-        self.attachments = Attachments(as_settings(FilesConfig, files), Path(root) if root else None)
-        self.page_reader = PageReader(pages.fetch if pages else None, limits=self.attachments.config.read)
+        self._reads(web, as_settings(FilesConfig, files), Path(root) if root else None)
         self.display = display or (self.pack.display if self.pack else Display())
         self.project = project
         self.models = _models(models, default_model)
@@ -134,7 +133,7 @@ class Keystone(Asking, Editing):
             {k: as_settings(CollectionConfig, v) for k, v in (knowledge or {}).items()}, self.models, folder,
             limits=self.attachments.config.read, see=self.attachments.see, pictures=self.attachments.config.pictures)
         self.data_tasks = DataTasks(as_settings(SandboxConfig, sandbox), self.models, queue, folder)
-        self.computers = Computers(as_settings(ComputerConfig, computer), folder)
+        self.computers = Computers(as_settings(ComputerConfig, computer), folder, self.page_reader.config.blocked_sites)
         without_detours()
         self.mcp = mcp if isinstance(mcp, McpClient) else McpClient(
             {k: as_settings(McpServerConfig, v) for k, v in (mcp or {}).items()},
@@ -145,7 +144,9 @@ class Keystone(Asking, Editing):
             checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
             store=store if store is not None else InMemoryStore(), sandbox=self.data_tasks.chats, queue=queue,
             computers=self.computers, artifacts=self.artifacts, knowledge=self.knowledge, entry=self.entry,
-            middleware=list(middleware), mcp=self.mcp, features=self.features)
+            middleware=list(middleware), mcp=self.mcp, features=self.features,
+            depths={name: as_settings(DepthStep, step) for name, step in (depth or {}).items()},
+            fresh=self.context)
         equip(self.artifacts, lambda: self.builder, self.computers.config.docker)
         self.editions = Editions(lambda: self.builder, self.registry.errors)
         self._live: dict[str, RunContext] = {}
@@ -158,11 +159,15 @@ class Keystone(Asking, Editing):
         self.runs: Runs = KeptRuns()
         self.services: dict[str, Any] = {}
         """What other areas give every run (`ctx.service(name)`)."""
+        self.own_features: dict[str, Callable[[Principal], str | None]] = {}
+        """Features of the project itself, which stand in `GET /capabilities` beside ours: why each is off for a person,
+        or None when it is on."""
         self.rules = ApprovalRules(approvals, self.open)
         self.builder.rules = bool(self.rules)
+        self.builder.extra_middleware += [self._hears_rules] if self.rules.config.from_chat else []
         self.spending = self.builder.spending = Spending(spending, self.models, self.display, self.open,
                                                          on=self.features.spending)
-        self.on_forget: list[Callable[[str], Awaitable[None]]] = [self.spending.forget_chat]
+        self.on_forget: list[Callable[[str], Awaitable[None]]] = [self.spending.forget_chat, self.rules.forget_chat]
         """Called with a stored chat that is deleted."""
         self.on_run = [self.rules.note, self.spending.note]
         self.on_end = [self.spending.ended]
@@ -177,6 +182,15 @@ class Keystone(Asking, Editing):
             errors = [p for p in self.problems() if p.severity == "error"]
             if errors:
                 raise ConfigError(f"the agents have {len(errors)} problem(s)", problems=errors)
+
+    def _reads(self, web: WebSearch | WebConfig | Mapping[str, Any] | None, files: FilesConfig,
+               root: Path | None) -> None:
+        """What brings pages and files in."""
+        pages = None if web is None or isinstance(web, WebSearch) else as_settings(WebConfig, web)
+        self.web_search = web if isinstance(web, WebSearch) else WebSearch(
+            pages.search, blocked=pages.fetch.blocked_sites) if pages and pages.search else None
+        self.attachments = Attachments(files, root)
+        self.page_reader = PageReader(pages.fetch if pages else None, limits=files.read)
 
     def service[T](self, name: str, make: Callable[[Keystone], T]) -> T:
         """The part under this name that was made for it before, or a new one. Never `get(name) or make()`: a part that
@@ -210,6 +224,10 @@ class Keystone(Asking, Editing):
             found += not_installed(f"the names of days and months in `display.locale: {self.display.locale}` need",
                                    "languages", "babel", severity="warning")
         return found + (cross_check(self.pack) if self.pack is not None else []) + self.set_aside()
+
+    def _hears_rules(self, spec: AgentSpec, builder: Builder) -> list[Any]:
+        return [HearsRules(self.rules, lambda: [
+            tool for one in team(spec.name, builder.agents) for tool in builder.tools_for(one)])]
 
     async def turns(self, thread_id: str) -> list[dict[str, Any]]:
         """A chat's answered questions, as its state keeps them."""

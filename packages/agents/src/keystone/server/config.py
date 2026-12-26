@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 
 from keystone.core.errors import ConfigError
 from keystone.core.plugins import ImplSpec
@@ -22,6 +22,15 @@ class Limits(Strict):
         "requests a person may send in a minute, all at once or spread (default: any number)"))
     runs_at_once: int | None = Field(default=None, gt=0, description=(
         "questions of one person that are worked on at the same time, in all their chats (default: any number)"))
+    kept_for_person: int = Field(default=0, ge=0, description=(
+        "of these, places that threads opened by an agent never take, so that the person can always ask (they wait "
+        "for a place meanwhile)"))
+
+    @model_validator(mode="after")
+    def _some_left(self) -> Limits:
+        if self.kept_for_person and self.kept_for_person >= (self.runs_at_once or 0):
+            raise ValueError("`kept_for_person` must be less than `runs_at_once`")
+        return self
 
 
 class PagesConfig(Strict):
@@ -60,6 +69,8 @@ class ServerConfig(Strict):
         "by its first question"))
     search_chats: bool = Field(default=False, description=(
         "people can find their chats by what was said in them; questions and answers are kept once more for it"))
+    routes: list[str] = Field(default_factory=list, description=(
+        "routes of your own on this server: import paths of functions that take the app and the Keystone"))
     limits: Limits = Field(default_factory=Limits, description=(
         "what one person may ask of the server; with a database, of all servers together"))
     pages: PagesConfig = Field(default_factory=PagesConfig, description="how small web apps made in a chat are shown")

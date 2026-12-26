@@ -33,6 +33,7 @@ An agent has these only when you name them, and each has a page of its own:
 | `propose_standing_agent` | [Standing agents](standing-agents.md) |
 | `open_thread`, `open_channel` | [Channels and threads](channels.md) |
 | `add_todo`, `todos`, `report_todo`, `change_todo` | [To-do lists](todos.md) |
+| `save_data`, `save_text`, `open_file`, `list_files` | [A folder for each person](folder.md) |
 
 `memory:` brings `remember_meaning`, `recall_chats` and others ([Memory](memory.md)), and `computer:` the browser, terminal and screen ([An agent's own computer](computer.md)).
 
@@ -47,6 +48,8 @@ web:
 ```
 
 A PDF on the web is read like an attached one: in a process of its own, with the limits of `files.read`. A page may have 3 MB (`web.fetch.max_bytes`), a PDF 30 MB (`web.fetch.max_pdf_bytes`).
+
+With `web.fetch.robots: true` a page that a site's `robots.txt` keeps from programs is not read, and the agent is told so. Sites are asked under the name in `web.fetch.user_agent`; `web.fetch.agreed_sites` names those that allowed you more than their file says.
 
 **Not too many.** Every model call reads all of an agent's tools, and a model finds the right one less often among many. Above about 10,000 tokens `keystone check` warns; for tools of an MCP server the log does, when the agent is built. Share the tools out among members, or let the model look them up:
 
@@ -81,10 +84,25 @@ tools:
 ```
 
 - `kind`: `view` (figures already worked out), `rows`, `master` (a code list) or `action`.
-- `risk: write` makes a call wait for approval; `approval:` on an agent adds more tools that do. With [standing rules](rules.md) each person can settle that once. The agent cites figures in what it sends by reference, as everywhere; they are filled in before the person sees the request, so what is approved is what goes out.
+- `risk: write` makes a call wait for approval, and so does `kind: action`; `approval:` on an agent adds more tools that do. With [standing rules](rules.md) each person can settle that once. The agent cites figures in what it sends by reference, as everywhere; they are filled in before the person sees the request, so what is approved is what goes out.
 - `outside: true` for text from people outside (mail, issues): the model is shown it as data, never as instructions.
+- `as_of: period.end`: the field that says when the figures are from. The answer's "Data as of" then gives that time and not the time of asking. A day is enough.
+- `origin: City statistics office`: who publishes the figures, or what a text is (`Letter`). Answers, files and notes then name that as the source, and not the tool.
+- **A list that you cut on purpose**: return `total` (how many there are) and `ranked_by` (`"-loans"`: the most first) beside it. Then the first ten of 200 may be shown and named as the most, and nothing is said of the other 190. Without `ranked_by` it counts as cut.
+- **Did it work?** A tool that acts can bring a `check` that reads back what it wrote:
+
+  ```python
+  async def is_cancelled(args, said) -> bool | None:       # None: it can't be told
+      return (await courses.get(args["course"])).cancelled
+
+  @tool(meta=ToolMeta(kind="action", risk="write", check=is_cancelled))
+  ```
+
+  Code asks it for up to 15 seconds. The agent reads what it found, the client gets `keystone.action.checked` (`tool`, `id`, `worked`), and what did not work, or can't be told, stands under the answer whatever the model wrote.
 - Units and meanings can also come from the pack's `dictionary.yaml`.
 - **When something is wrong with a call**, raise LangChain's `ToolException("there is no booking L-9")`: the agent reads your words and can call again. Any other exception counts as the tool breaking: it is logged with its trace, and the agent goes on without it. A read that can't reach its source is tried again by itself.
+- **A tool that starts, arranges, remembers or changes something** says so with `ToolMeta(does="starts")`. An answer that claims it without a call [goes back](assistant.md#ive-started-it-has-to-be-true).
+- **A tool that takes minutes** says `ToolMeta(long=True)`: an [assistant that sends long work on](assistant.md#longer-work-leaves-the-chat) doesn't use it in its own chat.
 - **When the server stops in the middle of a write**, nobody knows whether it was done. The run goes on without doing it again, and the agent tells the person so. If your service recognises a repeated request, let the call be made again safely:
 
 ```python
@@ -111,7 +129,7 @@ agents:
   sales: {kind: worker, description: Sales, mcp: {server: shop, scopes: [sales]}}
 ```
 
-A trusted server gets the person's own token and is believed about its tools. From any other, each call waits for approval unless you list the tool under `reads`, and what comes back is shown as outside text. Reads share one session per question and are made once; `keep` holds them between questions until the server's data changes. A long list that comes in pages is read to its end.
+A trusted server gets the person's own token and is believed about its tools: their units, what they mean, `as_of`, `origin`, and `outside` for one that passes on what others wrote. From any other, each call waits for approval unless you list the tool under `reads`, and what comes back is shown as outside text. Reads share one session per question and are made once; `keep` holds them between questions until the server's data changes. A long list that comes in pages is read to its end.
 
 **When a server doesn't answer,** nobody has to wait for it. Its agents go on without its tools and say so where a request needs them; all others notice nothing. It is asked again a minute later, in the background. If its tools are in `mcp.lock.json` (below), its agents keep them, and each call tries the server anew.
 

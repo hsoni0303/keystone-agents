@@ -57,7 +57,7 @@ def _gap(parts: Result, identity: Identity, among: Iterable[Result], rules: Figu
          ) -> Gap | None:
     tool, _, name = identity.equals.rpartition(":")
     whole = parts if not tool else next((r for r in among if r.source == tool and all(
-        r.args.get(k) == parts.args.get(k) for k in identity.when)), None)
+        r.args.get(theirs) == parts.args.get(own) for own, theirs in identity.when.items())), None)
     column = resolve(f"{parts.id}.{identity.sum}", results)
     total = resolve(f"{whole.id}.{name}", results) if whole else None
     if column is None or total is None or not isinstance(column.value, list) or not is_whole(column) \

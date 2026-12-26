@@ -33,8 +33,8 @@ def _py_type(schema: dict[str, Any], *, listed: bool = False) -> Any:
 
 
 def _json_type(schema: dict[str, Any], *, listed: bool, max_items: int | None) -> dict[str, Any]:
-    keep = {k: v for k, v in schema.items() if k in ("type", "enum", "items", "format", "minimum", "maximum",
-                                                       "default", "description")}
+    keep = {k: v for k, v in schema.items() if k in (
+        "type", "enum", "items", "anyOf", "oneOf", "format", "minimum", "maximum", "default", "description")}
     if listed and schema.get("type") != "array":
         keep = {"type": "array", "items": keep, "description": schema.get("description", "")}
     if max_items and keep.get("type") == "array":

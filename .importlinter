@@ -8,12 +8,48 @@ type = layers
 layers =
     keystone.cli | keystone.testing
     keystone.server
-    (keystone.connectors) | (keystone.improve) | (keystone.brief)
-    keystone.a2a | (keystone.standing) | (keystone.channels) | (keystone.binders) | (keystone.shares) | (keystone.notes) | (keystone.skills) | (keystone.preferences) | (keystone.notices) | (keystone.todos) | (keystone.voice) | (keystone.chat_apps) | (keystone.evals) | (keystone.observability)
+    (keystone.connectors) | (keystone.improve) | (keystone.brief) | (keystone.own_agents)
+    keystone.a2a | (keystone.standing) | (keystone.channels) | (keystone.binders) | (keystone.shares) | (keystone.notes) | (keystone.skills) | (keystone.preferences) | (keystone.notices) | (keystone.todos) | (keystone.folder) | (keystone.chat_apps) | (keystone.evals) | (keystone.observability)
     (keystone.timetable)
     keystone.agents
-    (keystone.computer)
     keystone.tools | keystone.rag | keystone.mcp | keystone.sandbox | keystone.artifacts | keystone.storage | (keystone.memory) | (keystone.judges)
     keystone.models | keystone.context | keystone.verify | keystone.documents
+    (keystone.voice) | (keystone.computer)
     keystone.core
 exhaustive = false
+ignore_imports =
+    keystone.voice.voice -> keystone.agents
+    keystone.voice.voice -> keystone.agents.build
+
+[importlinter:contract:alone]
+name = What is installed by itself needs nothing of the packages above it
+type = forbidden
+source_modules =
+    keystone.core
+    keystone.verify
+    keystone.voice
+    keystone.computer
+forbidden_modules =
+    keystone.agents
+    keystone.models
+    keystone.server
+    keystone.tools
+    keystone.context
+    keystone.storage
+allow_indirect_imports = True
+ignore_imports =
+    keystone.voice.voice -> keystone.agents
+    keystone.voice.voice -> keystone.agents.build
+
+[importlinter:contract:base]
+name = What the base install starts with does without the voice package
+type = forbidden
+source_modules =
+    keystone.agents
+    keystone.channels
+    keystone.cli
+    keystone.standing
+    keystone.tools
+forbidden_modules =
+    keystone.voice
+allow_indirect_imports = True

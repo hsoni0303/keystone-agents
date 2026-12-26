@@ -44,6 +44,9 @@ class ToolRule(Strict):
     description: str | None = None
     batch: Batch | None = None
     whole: bool = False
+    as_of: str | None = Field(default=None, description="the field with the time the figures are from")
+    origin: str | None = Field(default=None, description="who publishes the figures, as a reader knows them")
+    outside: bool = Field(default=False, description="passes on what people outside wrote")
     keys: list[str] = Field(default_factory=list, description="row fields kept when `fields` cuts a row")
     units: dict[str, str] = Field(default_factory=dict)
     meanings: dict[str, str] = Field(default_factory=dict)

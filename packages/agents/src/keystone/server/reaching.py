@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from keystone.agents import Keystone
 
 log = logging.getLogger("keystone.server")
-CANCEL, STEER, ANSWER_NOW = "cancel", "steer", "answer_now"
+CANCEL, STEER, ANSWER_NOW, STOP_CALL = "cancel", "steer", "answer_now", "stop_call"
 TAKEN_WITHIN_S = 5.0
 """An order not taken by then finds no server that works on the run."""
 DONE_WITHIN_S = 60.0
@@ -38,11 +38,14 @@ class Reach:
             return run.outcome is None and await self._ordered(run, CANCEL, {})
         return await self.runs.cancel(key)
 
-    async def steer(self, thread: str, text: str, call_id: str | None = None) -> bool:
-        return await self._to_running(thread, STEER, {"text": text, "call_id": call_id})
+    async def steer(self, thread: str, text: str, call_id: str | None = None, *, by_agent: bool = False) -> bool:
+        return await self._to_running(thread, STEER, {"text": text, "call_id": call_id, "by_agent": by_agent})
 
     async def answer_now(self, thread: str) -> bool:
         return await self._to_running(thread, ANSWER_NOW, {})
+
+    async def stop_call(self, thread: str, call_id: str) -> bool:
+        return await self._to_running(thread, STOP_CALL, {"call_id": call_id})
 
     async def _to_running(self, thread: str, kind: str, body: dict[str, Any]) -> bool:
         run = await self.runs.running(thread)
@@ -54,7 +57,9 @@ class Reach:
         if kind == CANCEL:
             return await self.runs.cancel(key)
         if kind == STEER:
-            return self.keystone.steer(key[0], body["text"], body["call_id"])
+            return self.keystone.steer(key[0], body["text"], body["call_id"], by_agent=body["by_agent"])
+        if kind == STOP_CALL:
+            return self.keystone.stop_call(key[0], body["call_id"])
         return self.keystone.answer_now(key[0])
 
     async def _ordered(self, run: RunRecord, kind: str, body: dict[str, Any]) -> bool:

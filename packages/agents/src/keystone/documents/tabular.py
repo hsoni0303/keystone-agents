@@ -12,15 +12,26 @@ from keystone.core.units import CURRENCIES, CURRENCY_SIGNS, currencies, is_numbe
 
 MEASURES = frozenset((
     "kg", "g", "mg", "t", "lb", "oz", "km", "m", "cm", "mm", "mi", "ft", "l", "ml", "h", "hours", "min", "minutes",
-    "kWh", "m²", "km²", "°C", "°F"))
+    "kWh", "km/h", "m²", "km²", "°C", "°F"))
+ENDINGS = {m.lower(): m for m in MEASURES if len(m) > 1 and m != "min"} | {  # `price_min` is the lowest price
+    "kmh": "km/h", "pct": "%", "percent": "%", "days": "days"} | {
+    c.lower(): c for c in ("EUR", "USD", "GBP", "INR", "CHF", "JPY")}
+"""What the end of a column's name says of its unit: `rain_mm`, `price_eur`."""
 _SIGNS = "".join(CURRENCY_SIGNS)
 CELL = re.compile(rf"(?P<sign>-?)(?P<before>[{_SIGNS}]?)\s?(?P<number>(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?)\s?"
                   rf"(?P<after>[%{_SIGNS}]?)")
 IN_BRACKETS = re.compile(r"[(\[]([^()\[\]]+)[)\]]\s*$")
+AT_THE_END = re.compile(r"[a-zA-Z0-9]_([a-zA-Z]{2,})\s*$")
 CODE = re.compile(r"0\d")
 """A number that starts with a nought ("0101") names something: as 101 it would name something else."""
 YEAR = re.compile(r"(?:1[5-9]|20)\d\d")
 MAX_COLUMNS = 40
+
+
+class AsWritten(str):
+    """A cell that is not to be read as a number."""
+
+    __slots__ = ()
 
 
 def column_names(header: Sequence[Any], width: int) -> list[str]:
@@ -51,9 +62,12 @@ def written_unit(text: str) -> str | None:
 
 
 def _header_unit(header: Any, values: list[Any]) -> str | None:
-    """The unit in brackets at the end of a header, "Amount (EUR)", when the column holds numbers."""
-    named = IN_BRACKETS.search(str(header or ""))
-    unit = written_unit(named.group(1)) if named else None
+    """The unit at the end of a header, "Amount (EUR)" or "rain_mm", when the column holds numbers."""
+    if named := IN_BRACKETS.search(str(header or "")):
+        unit = written_unit(named.group(1))
+    else:
+        ends = AT_THE_END.search(str(header or ""))
+        unit = written_unit(ENDINGS.get(ends.group(1).lower(), "")) if ends else None
     numbers = [v for v in values if v is not None and v != ""]
     if unit is None or not numbers or not all(is_number(v) for v in numbers):
         return None
@@ -74,6 +88,8 @@ def _typed(rows: list[dict[str, Any]], column: str) -> str | None:
         if all(is_number(c) for c in cells):  # beside figures a blank is a missing figure, not a word
             for row in rows:
                 row[column] = None if row[column] == "" else row[column]
+        return None
+    if any(isinstance(c, AsWritten) for c in cells):
         return None
     found = [CELL.fullmatch(c.strip()) for c in cells]
     if not all(found):

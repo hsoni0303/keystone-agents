@@ -11,6 +11,7 @@ from typing import Any
 from langchain_core.tools import BaseTool, StructuredTool
 
 from keystone.context.glossary import GlossaryIndex
+from keystone.core.holding import refused
 from keystone.core.pack import Term
 from keystone.core.principal import public_thread
 from keystone.core.run import current
@@ -66,6 +67,7 @@ class Meanings(MemoryKind):
         if figure := meaning_figure(term, means, self.memory.is_measure):
             raise MemoryRefused(f"'{figure}' is a figure, and figures are read anew each time",
                                 fix="a limit can be kept: say what the number draws the line at, as in 'over 30 days'")
+        self.memory.allows(f"{term}: {means}")
         return term, means
 
     async def save(self, shelf: Shelf, term: str, means: str, *, thread: str | None = None) -> Item:
@@ -75,14 +77,14 @@ class Meanings(MemoryKind):
             raise MemoryRefused(f"{self.config.most} meanings are kept already", fix="delete one first")
         old = have.get(key)
         value: Value = {"term": term, "means": means, "at": old["at"] if old else now(), "changed_at": now(),
-                        "from": thread}
+                        "from": thread, "replaced": self.replaced(key, old) if old and old["means"] != means else None}
         await shelf.put(key, value)
         return self._item(key, value)
 
     def _item(self, key: str, value: Value) -> Item:
         return Item(id=key, kind=self.name, title=value["term"], text=value["means"], at=value["at"],
                     changed_at=value["changed_at"], chat=public_thread(value["from"]) if value.get("from") else None,
-                    editable=["title", "text"])
+                    before=self.before(value, "means"), editable=["title", "text"])
 
     async def items(self, shelf: Shelf) -> list[Item]:
         return [self._item(key, value) for key, value in (await shelf.all()).items()]
@@ -108,12 +110,12 @@ class Meanings(MemoryKind):
         if asks and not can_ask:
             return []
 
-        async def remember_meaning(word: str, means: str, runtime: Runtime) -> str:
+        async def remember_meaning(word: str, means: str, runtime: Runtime) -> tuple[str, dict[str, Any]]:
             ctx = current(runtime)
             try:
                 word, means = self.checked(word, means)
             except MemoryRefused as exc:
-                return f"Not kept: {exc.advice}"
+                return refused(f"Not kept: {exc.advice}")
 
             async def save() -> Item:
                 shelf = self.memory.of(ctx).shelf(ctx.principal, self.name)
@@ -126,7 +128,8 @@ class Meanings(MemoryKind):
                 kept="Kept as their own meaning. Read their words by it from now on, and say in a few words that you "
                      "kept it.", otherwise="Read their words that way for this question only.")
 
-        return [StructuredTool.from_function(coroutine=remember_meaning, name=NAME, description=(
+        return [StructuredTool.from_function(
+            coroutine=remember_meaning, name=NAME, response_format="content_and_artifact", description=(
             "Remember what a word means to the person, when they say so ('by regulars I mean those who came in the "
             "last month', 'my branch is the one in the harbour') or ask you to remember such a thing. Give the word "
             "and its meaning in their own words, before you work on the rest of their question. "

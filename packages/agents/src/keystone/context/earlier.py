@@ -24,7 +24,7 @@ from keystone.core.references import find_all, held_for
 from keystone.core.results import Results
 from keystone.core.run import RunContext, current
 from keystone.core.sources import named_sources
-from keystone.core.state import CARRIED, FINAL, TURNS, asks, by_agent, question_at, read
+from keystone.core.state import CARRIED, FINAL, SENT, TURNS, asks, by_agent, question_at, read
 from keystone.core.tokens import CHARS_PER_TOKEN, DEFAULT_CONTEXT_TOKENS, estimate, has_reasoning, without_reasoning
 
 
@@ -41,14 +41,23 @@ def answer_of(turn: Turn) -> dict[str, Any]:
         {"summary": str(answer or "")}
 
 
-def as_messages(turn: Turn) -> list[AnyMessage]:
-    """A question carried whole: the person's words, what they settled, and the answer as the call that gave it."""
+def said_of(turn: Turn) -> str:
+    """The accepted answer as text, for an agent that writes its answers: its references where it is text alone."""
+    answer = answer_of(turn)
+    return str(answer["summary"]) if set(answer) == {"summary"} else str(turn.get("text") or "")
+
+
+def as_messages(turn: Turn, *, in_text: bool = False) -> list[AnyMessage]:
+    """A question carried whole: the person's words, what they settled, and the answer as the call that gave it, or
+    `in_text`: an agent that has no such tool would imitate the call."""
     n = turn["n"]
     out: list[AnyMessage] = [HumanMessage(str(turn["question"]), id=turn.get("id") or f"earlier-{n}")]
     for i, asked in enumerate(turn.get("asked") or []):
         call = f"asked-{n}-{i}"
         out += [AIMessage("", id=call, tool_calls=[{"name": asked["tool"], "args": asked["args"], "id": call}]),
                 ToolMessage(asked["reply"], id=f"{call}-reply", tool_call_id=call, name=asked["tool"])]
+    if in_text:
+        return [*out, AIMessage(said_of(turn), id=f"answered-{n}")]
     call, name = f"answered-{n}", f"submit_{turn['kind']}"
     return [*out, AIMessage("", id=call, tool_calls=[{"name": name, "args": answer_of(turn), "id": call}]),
             ToolMessage("Accepted.", id=f"{call}-reply", tool_call_id=call, name=name)]
@@ -109,10 +118,11 @@ def carry(turns: Sequence[Turn], question: str, results: Results, budget: int, r
             "index": recall_index(turns, levels, results, recall)}
 
 
-def with_earlier(messages: Sequence[AnyMessage], turns: Sequence[Turn], whole: Sequence[int]) -> list[AnyMessage]:
+def with_earlier(messages: Sequence[AnyMessage], turns: Sequence[Turn], whole: Sequence[int], *,
+                 in_text: bool = False) -> list[AnyMessage]:
     """The questions carried whole in place of every earlier message, then the running question's own messages."""
     start = max(0, question_at(messages))
-    return [*(m for t in turns if t["n"] in whole for m in as_messages(t)), *messages[start:]]
+    return [*(m for t in turns if t["n"] in whole for m in as_messages(t, in_text=in_text)), *messages[start:]]
 
 
 class EarlierTurns(RequestMiddleware[EarlierState]):
@@ -123,12 +133,13 @@ class EarlierTurns(RequestMiddleware[EarlierState]):
 
     def __init__(self, settings: EarlierSettings | None = None, recall: RecallSettings | None = None, *,
                  window: int | Callable[[], int] = DEFAULT_CONTEXT_TOKENS,
-                 chars_per_token: float = CHARS_PER_TOKEN) -> None:
+                 chars_per_token: float = CHARS_PER_TOKEN, in_text: bool = False) -> None:
         super().__init__()
         self.settings = settings or EarlierSettings()
         self.recall = recall or RecallSettings()
         self.window = window
         self.ratio = chars_per_token
+        self.in_text = in_text
 
     def before_agent(self, state: EarlierState, runtime: Any) -> dict[str, Any] | None:
         turns = self._with_stopped(state)
@@ -153,7 +164,7 @@ class EarlierTurns(RequestMiddleware[EarlierState]):
         if not self.settings.enabled or not carried:
             return request
         return request.override(messages=with_earlier(request.messages, read(request.state, TURNS, []),
-                                                      carried["whole"]))
+                                                      carried["whole"], in_text=self.in_text))
 
     def after_agent(self, state: EarlierState, runtime: Any) -> dict[str, Any] | None:
         messages = state["messages"]
@@ -180,5 +191,5 @@ class EarlierTurns(RequestMiddleware[EarlierState]):
                 "text": final.get("text"), "results": list(dict.fromkeys(rests)),
                 "sources": [s.model_dump(mode="json") for s in named_sources(cited, ctx.results, ctx.display)],
                 "figures": dict(figures[:self.settings.figures]), "outside": bool(outside), "alone": ctx.alone,
-                "by_agent": by_agent(messages[0]),
+                "by_agent": by_agent(messages[0]), "sent": list(ctx.service(SENT) or []),
                 "at": datetime.now(UTC).isoformat()}

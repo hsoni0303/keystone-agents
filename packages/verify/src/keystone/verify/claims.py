@@ -249,7 +249,9 @@ def _part_of(claim: Claim, results: Results) -> str | None:
 def _share(claim: Claim, results: Results) -> str | None:
     """A share said in a word: of a whole, or of a list's rows."""
     if claim.rows:
-        share, of = _rows_share(claim, results)
+        holds = SHARES[claim.relation.removeprefix(SHARE)][1]
+        so, rows, of = _rows_so(claim, results, lambda n, all_: holds(n / all_))
+        share = so / rows
     elif len(claim.figures) == 1:
         one = _figure(claim.figures[0], results)
         if one.value and (one.unit or "").split(":")[0] not in ("percent", "ratio"):
@@ -265,37 +267,66 @@ def _share(claim: Claim, results: Results) -> str | None:
     return f"{of} is not {claim.relation} ({SHARES[word][0]}), but {fits}"
 
 
-def _rows_share(claim: Claim, results: Results) -> tuple[float, str]:
-    """The share of a list's rows whose figure compares as `rows_are` with `than` (zero, when none is named)."""
+def _rows_so(claim: Claim, results: Results, fits: Callable[[int, int], bool]) -> tuple[int, int, str]:
+    """How many of a list's rows have a figure that compares as `rows_are` with `than` (zero, when none is named), of
+    how many, and which these are. `fits`: whether the words fit so many of them."""
+    if claim.rows_are is None and claim.than and claim.rows:  # a word can only be the same as another
+        alike = claim.model_copy(update={"rows_are": "same"})
+        if _rows_saying(alike, *_column(str(claim.rows), results), results) is not None:
+            claim = alike
     if claim.rows_are is None:
-        raise Unclear("a share of a list's rows says in `rows_are` how each row's figure compares with `than`")
+        raise Unclear(f"'{claim.relation}' of a list's rows says in `rows_are` how each figure compares with `than`")
     over, column = _column(str(claim.rows), results)
     if not over:
         raise Unclear(f"{claim.rows} names no list's column, such as {{q1.rows.price}}")
     if any(_column(ref, results)[0] != over for ref in claim.figures):
         raise Unclear("a share of a list's rows names the column in `rows` and no `figures`")
-    share = _rows_saying(claim, over, column, results)
-    if share is None:
+    rows, missing = len(_held(over, results).value), 0
+    so = _rows_saying(claim, over, column, results)
+    if so is None:
         cells = _cells(over, column, results)
         than = _figure(claim.than, results) if claim.than else Side("0", 0, None)
         _one_unit([*(c.unit for c in cells), than.unit], f"the rows of {braced(over)} and {claim.than}")
-        share = sum(_holds(claim.rows_are, c, than) for c in cells) / len(cells)
+        so, missing = sum(_holds(claim.rows_are, c, than) for c in cells), rows - len(cells)
+    if fits(so, rows) != fits(so + missing, rows):
+        raise Unclear(f"{missing} of the {rows} rows of {braced(over)} have no {column}, and it depends on "
+                      "them: query the rows that have one, and say the share is of those")
     _whole(over, claim, results)
-    return share, f"the rows of {braced(over)} whose {column} is {claim.rows_are} against {claim.than or 'zero'}"
+    return so, rows, f"the rows of {braced(over)} whose {column} is {claim.rows_are} against {claim.than or 'zero'}"
 
 
-def _rows_saying(claim: Claim, over: str, column: str, results: Results) -> float | None:
-    """The share of a list's rows that say in words what `than` says ("all of them in the Studio"); None when the
-    column holds no words, or nothing is named to compare with."""
-    if claim.rows_are != "same" or not claim.than:
-        return None
+def _count(claim: Claim, results: Results) -> str | None:
+    """How many of a list's rows are so, as the words say it ("the only two")."""
+    if not claim.rows or len(claim.figures) != 1:
+        raise Unclear("'count' names in `figures` the one number the words say (4), and in `rows` the list's column it "
+                      "is about, such as {q1.rows.price}")
+    said = _figure(claim.figures[0], results).value
+    so, rows, which = _rows_so(claim.model_copy(update={"figures": []}), results, lambda n, _: n == said)
+    return None if so == said else f"{so} of the {rows} rows of the list are {which}, not {said:g}"
+
+
+YES_NO = {"yes": True, "true": True, "1": True, "no": False, "false": False, "0": False}
+
+
+def _rows_saying(claim: Claim, over: str, column: str, results: Results) -> int | None:
+    """How many of a list's rows say in words what `than` says ("all of them in the Studio"); None when the column
+    holds no words, or nothing is named to compare with."""
     rows = _held(over, results).value
     said = [row.get(column) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    if any(isinstance(one, bool) for one in said):
+        meant = YES_NO.get((claim.than or "0").strip().casefold())
+        if meant is None or claim.rows_are == ("more" if meant else "less"):  # nothing is more than a yes
+            raise Unclear(f"{column} is yes in {said.count(True)} rows and no in {said.count(False)}: write "
+                          "`rows_are`: same, and in `than` yes or no, whichever the words count")
+        answer = Side("", float(meant), None)  # a yes is more than a no
+        return sum(_holds(claim.rows_are, Side("", float(one), None), answer) for one in said if one is not None)
+    if claim.rows_are != "same" or not claim.than:
+        return None
     if not any(isinstance(text, str) for text in said):
         return None
     named = resolve(claim.than, results)
     than = bare(str(named.value if named is not None else claim.than)).casefold()
-    return sum(str(text).strip().casefold() == than for text in said) / len(said)
+    return sum(str(text).strip().casefold() == than for text in said)
 
 
 def _series(claim: Claim, results: Results) -> str | None:
@@ -311,7 +342,8 @@ def _series(claim: Claim, results: Results) -> str | None:
     cells = [c for c in run if c is not None]
     _one_unit((c.unit for c in cells), "the rows of the run")
     moves = [(a, b) for a, b in pairwise(cells) if not equal(a.value, b.value)]
-    against = [b for a, b in moves if (b.value > a.value) != (claim.relation == "rising")]
+    against = [b for a, b in pairwise(cells) if equal(a.value, b.value)
+               or (b.value > a.value) != (claim.relation == "rising")]
     if moves and not against:
         return None
     span = f"from {braced(first.held.ref)} to {braced(last.held.ref)}"
@@ -319,8 +351,8 @@ def _series(claim: Claim, results: Results) -> str | None:
         return f"{span} nothing moves"
     wrong = ", ".join(_said(c.held, results) for c in against[:4])
     return (f"{span} it is not {claim.relation} all the way: {wrong} {'is' if len(against) == 1 else 'are'} "
-            f"{'below' if claim.relation == 'rising' else 'above'} the one before. Say that, or compare the first with "
-            "the last (more, less)")
+            f"not {'above' if claim.relation == 'rising' else 'below'} the one before. Say that, or compare the first "
+            "with the last (more, less)")
 
 
 def _row_saying(text: str, results: Results) -> Resolved | None:
@@ -372,7 +404,7 @@ def _did(claim: Claim, results: Results) -> str | None:
 
 RELATIONS: dict[str, Callable[[Claim, Results], str | None]] = {
     "highest": _ranking, "lowest": _ranking, "more": _compared, "less": _compared, "same": _compared,
-    **{SHARE + word: _share for word in SHARES}, "part_of": _part_of, "same_thing": _same_thing,
+    **{SHARE + word: _share for word in SHARES}, "count": _count, "part_of": _part_of, "same_thing": _same_thing,
     "rising": _series, "falling": _series, "did": _did,
 }
 

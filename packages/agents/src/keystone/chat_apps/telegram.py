@@ -40,6 +40,10 @@ SAID_WITH = "x-telegram-bot-api-secret-token"
 KINDS = ["message", "callback_query", "my_chat_member"]
 PHOTOS = {".png", ".jpg", ".jpeg"}
 TOKEN = re.compile(r"/bot[^/\s]+/")
+UNSENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+"""What happens before Telegram can have taken anything."""
+
+log = logging.getLogger("keystone")
 
 
 class _NoToken(logging.Filter):
@@ -69,8 +73,8 @@ class Telegram:
         """What Telegram says with each message it sends here, so that nobody else can."""
 
     async def _call(self, method: str, *, files: Any = None, **fields: Any) -> Any:
-        """One method of the API. Asked again when Telegram says to wait or can't be reached: what it may have taken
-        already isn't sent twice."""
+        """One method of the API. Asked again when Telegram says to wait or can't be reached. A message is also sent
+        again when no answer came: rather twice than never."""
         body: dict[str, Any] = {"data": {k: str(v) for k, v in fields.items()}, "files": files} if files else {
             "json": fields}
         for tried in range(1, TRIES + 1):
@@ -78,10 +82,11 @@ class Telegram:
                 async with client(timeout=WAIT_S + 15, transport=self.transport, follow=False) as http:
                     response = await http.post(f"{self._api}/bot{self._token}/{method}", **body)
                 said = response.json()
-            except httpx.ConnectError:
-                said = {"description": "can't be reached", "parameters": {"retry_after": tried}}
             except (httpx.HTTPError, ValueError) as exc:  # its words may have the address, and so the token
-                raise ChatAppUnavailableError(f"Telegram gave no answer to {method} ({type(exc).__name__})") from None
+                if not (isinstance(exc, UNSENT) or method.startswith("send")):
+                    raise ChatAppUnavailableError(f"Telegram gave no answer to {method} ({type(exc).__name__})"
+                                                  ) from None
+                said = {"description": f"no answer ({type(exc).__name__})", "parameters": {"retry_after": tried}}
             if said.get("ok"):
                 return said["result"]
             wait = (said.get("parameters") or {}).get("retry_after")
@@ -102,7 +107,7 @@ class Telegram:
     async def updates(self, after: str | None) -> tuple[list[Incoming], str | None]:
         found = await self._call("getUpdates", timeout=WAIT_S, allowed_updates=KINDS,
                                  **({"offset": int(after)} if after else {}))
-        read = [incoming for update in found if (incoming := _incoming(update)) is not None]
+        read = [incoming for update in found if (incoming := _read(update)) is not None]
         return read, str(found[-1]["update_id"] + 1) if found else after
 
     def received(self, headers: Mapping[str, str], body: bytes) -> list[Incoming]:
@@ -184,6 +189,15 @@ def _within(path: Path, most: int) -> bytes | None:
     return path.read_bytes() if path.stat().st_size <= most else None
 
 
+def _read(update: dict[str, Any]) -> Incoming | None:
+    """One of the messages fetched. What can't be read is left out: fetched again and again, it would hold up all."""
+    try:
+        return _incoming(update)
+    except (KeyError, TypeError, AttributeError) as exc:
+        log.warning("a message of Telegram's could not be read: %r is missing or of another kind", exc)
+        return None
+
+
 def _incoming(update: dict[str, Any]) -> Incoming | None:
     """What a person did, of the kinds that matter here."""
     if (pressed := update.get("callback_query")) is not None:
@@ -205,7 +219,7 @@ def _incoming(update: dict[str, Any]) -> Incoming | None:
         id=f"{chat['id']}-{said['message_id']}", chat=str(chat["id"]), private=chat["type"] == "private",
         **_who(said["from"]), text=str(said.get("text") or said.get("caption") or ""), files=tuple(_files(said)),
         voice=SentFile(voice["file_id"], "voice.ogg", voice.get("mime_type") or "audio/ogg", voice.get("file_size"))
-        if voice else None)
+        if voice else None, album=said.get("media_group_id"))
 
 
 def _who(account: dict[str, Any]) -> dict[str, Any]:
@@ -232,13 +246,16 @@ def _buttons(choices: Sequence[Choice]) -> dict[str, Any]:
 
 
 def _reader() -> Any:
-    return require_extra("markdown_it", "chat-apps").MarkdownIt("commonmark", {"html": False}).enable("table").disable(
+    made = require_extra("markdown_it", "chat-apps").MarkdownIt("commonmark", {"html": False}).enable("table").disable(
         "image")
+    for part in ("thead_open", "thead_close", "tbody_open", "tbody_close"):  # Telegram's tables have rows only
+        made.add_render_rule(part, lambda *_: "")
+    return made
 
 
 def as_html(markdown: str) -> str:
     """An answer in Telegram's tags. What it holds as tags, pictures or formulas stays text."""
-    return str(_reader().render(markdown)).strip()
+    return re.sub(r'(<t[hd]) style="text-align:(\w+)"', r'\1 align="\2"', str(_reader().render(markdown))).strip()
 
 
 def in_parts(markdown: str, most: int) -> list[str]:

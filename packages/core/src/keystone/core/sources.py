@@ -30,7 +30,7 @@ class NamedSource(BaseModel):
     """Where an answer has something from, as a person reads it."""
 
     name: str
-    """A page's address, a file's name with its page, or the tool that read it."""
+    """A page's address, a file's name with its page, who published it, or the tool that read it."""
     read_at: datetime | None = None
 
 
@@ -44,7 +44,7 @@ def named_sources(refs: Iterable[str], results: Results, display: Display = DEFA
         said = source_words(address, display) if address else None
         for read in [named.result] if address else origins([ref], results):
             held = read.value if isinstance(read.value, dict) else {}
-            name = said or str(held.get("url") or held.get("file") or read.source or read.kind)
+            name = said or str(held.get("url") or held.get("file") or read.origin or read.source or read.kind)
             before = found.get(name)
             if before is None or (read.measured_at and before.read_at and read.measured_at < before.read_at):
                 found[name] = NamedSource(name=name, read_at=read.measured_at)

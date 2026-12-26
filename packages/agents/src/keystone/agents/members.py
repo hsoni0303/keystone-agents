@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -21,6 +21,7 @@ from keystone.agents.board import beside, moved, suggested_by
 from keystone.agents.frame import call_id_for, reserve_call_id
 from keystone.agents.graphs import APART, graph_for, last_text, run_graph
 from keystone.agents.handover import hand_over
+from keystone.agents.phases import STOPPABLE
 from keystone.agents.slow import slow_work
 from keystone.agents.teamwork import Call, rules_of, teamwork
 from keystone.core.check import call_prefixes
@@ -28,8 +29,8 @@ from keystone.core.errors import KeystoneError, described
 from keystone.core.fencing import fence
 from keystone.core.plugins import Registry, registry
 from keystone.core.run import RunContext, current
-from keystone.core.specs import AgentSpec, GraphSpec, OrchestratorSpec
-from keystone.core.state import ASKED_BEFORE, ASKED_BY_AGENT, FINAL, MOST_STEPS, NEED, SETTLED
+from keystone.core.specs import AgentSpec, GraphSpec, MemberRef, OrchestratorSpec
+from keystone.core.state import ASKED_BEFORE, ASKED_BY_AGENT, FINAL, MOST_STEPS, NEED, REMOVED, SETTLED
 from keystone.core.tooling import Runtime, messages_of, with_runtime
 from keystone.verify.render import qualify_data
 
@@ -45,6 +46,7 @@ class Team(Protocol):
 MemberRunner = Callable[[AgentSpec, RunContext, str, Team], Awaitable[dict[str, Any]]]
 MEMBER_KINDS: Registry[MemberRunner] = registry("member_kinds")
 Status = Literal["done", "handoff", "failed", "cancelled", "waiting"]
+STOPPED_BY_PERSON = "the person stopped this piece of work. Don't begin it again; answer with what there is"
 
 
 @dataclass
@@ -166,9 +168,11 @@ async def run_graph_member(spec: AgentSpec, ctx: RunContext, request: str, team:
     return final
 
 
-def _semaphore(ctx: RunContext, member: str, limit: int) -> asyncio.Semaphore:
+def _semaphore(ctx: RunContext, member: MemberRef, parent: OrchestratorSpec) -> asyncio.Semaphore:
+    """A member with a limit of its own has that one; the others share the team's."""
+    limit = member.max_parallel or parent.max_parallel
     semaphores: dict[str, asyncio.Semaphore] = ctx.services.setdefault("_member_semaphores", {})
-    key = f"{ctx.frame.call_id}:{member}"
+    key = f"{ctx.frame.call_id}:{member.name if member.max_parallel else ''}"
     if key not in semaphores:
         semaphores[key] = asyncio.Semaphore(limit)
     return semaphores[key]
@@ -186,6 +190,8 @@ async def call_member(ctx: RunContext, team: Team, parent: OrchestratorSpec, mem
     if ctx.frame.depth + 1 > parent.max_depth:
         return CallOutcome("", member, "failed", error=f"the team may nest {parent.max_depth} deep; this call would "
                                                        "go deeper")
+    if member in (ctx.service(REMOVED) or ()):
+        return CallOutcome("", member, "failed", error=f"the person removed '{member}' from their team")
     spec = team.spec(member)
     call_id = call_id or reserve_call_id(ctx, call_prefixes(parent)[member])
     child = ctx.child(spec.name, call_id, spec.kind)
@@ -195,12 +201,11 @@ async def call_member(ctx: RunContext, team: Team, parent: OrchestratorSpec, mem
     call = work.begins(ctx, parent, child, need)
     child.services[ASKED_BEFORE] = call.asked[:-1] if call is not None else []
     again: dict[str, Any] = {"round": len(call.asked)} if call is not None and len(call.asked) > 1 else {}
-    limit = refs[member].max_parallel or parent.max_parallel
     ctx.running_calls[child.frame.call_id] = member
     ctx.emit("delegation.started", call_id=call_id, member=member, need=need, **again)
     outcome: CallOutcome
     try:
-        async with _semaphore(ctx, member, limit):
+        async with _semaphore(ctx, refs[member], parent):
             if call is not None:
                 call.working = True
                 moved(parent, ctx)
@@ -231,6 +236,30 @@ async def call_member(ctx: RunContext, team: Team, parent: OrchestratorSpec, mem
     return outcome
 
 
+async def stoppable(ctx: RunContext, call_id: str, member: str, work: Coroutine[Any, Any, CallOutcome]) -> CallOutcome:
+    """A member's work, which the person can stop by itself: the others go on, and the lead is told."""
+    tasks: dict[str, asyncio.Task[CallOutcome]] = ctx.services.setdefault(STOPPABLE, {})
+    full = ctx.frame.under(call_id)
+    task = tasks[full] = asyncio.create_task(work)
+    try:
+        return await task
+    except asyncio.CancelledError:
+        if tasks.get(full) is task:  # the whole run is stopped
+            raise
+        return CallOutcome(call_id, member, "cancelled", error=STOPPED_BY_PERSON)
+    finally:
+        tasks.pop(full, None)
+
+
+def stop_call(ctx: RunContext, call_id: str) -> bool:
+    """Stop one member's work, or one piece. False when it isn't at work."""
+    task = (ctx.service(STOPPABLE) or {}).pop(call_id, None)
+    if task is None or task.done():
+        return False
+    task.cancel()
+    return True
+
+
 def _announce(ctx: RunContext, parent: OrchestratorSpec, messages: list[AnyMessage]) -> None:
     """Where the team works together, note every delegation of the lead's last message before the first one begins."""
     if rules_of(parent, ctx) is None or not messages or not isinstance(last := messages[-1], AIMessage):
@@ -255,7 +284,7 @@ def delegate_tool(parent: OrchestratorSpec, team: Team) -> BaseTool:
         ctx = current(runtime)
         _announce(ctx, parent, messages_of(runtime))
         call_id = call_id_for(ctx, call_prefixes(parent)[member], runtime.tool_call_id)
-        outcome = await call_member(ctx, team, parent, member, need, call_id)
+        outcome = await stoppable(ctx, call_id, member, call_member(ctx, team, parent, member, need, call_id))
         return outcome.content(), {"call_id": outcome.call_id, "status": outcome.status}
 
     description = ("Give part of the work to a member and get its checked report back. Several delegate calls in "

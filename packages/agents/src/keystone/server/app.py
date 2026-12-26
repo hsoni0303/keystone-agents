@@ -38,6 +38,10 @@ your own) can be its frontend. Routes:
   itself for the person, and what it told them (`keystone.server.standing`);
 - `GET/POST /rules`, `GET /rules/actions`, `DELETE /rules/{id}`: what the person said once (`keystone.server.rules`);
 - `GET /spending`, `GET /threads/{thread_id}/spending`: what the person's questions used (`keystone.server.spending`);
+- `GET /did`: all that was done for the person (`keystone.server.did`);
+- `POST /hooks/{id}`: another system wakes a standing agent (`keystone.server.standing`);
+- `/own-agents`, `GET/PUT /threads/{thread_id}/own-agent`, `/team`: agents that the person made
+  (`keystone.server.own_agents`);
 - `GET/POST /channels`, `GET/PATCH/DELETE /channels/{id}`, `GET /channels/{id}/threads`,
   `PUT /threads/{thread_id}/channel`, `GET /threads/{thread_id}/opened`: where chats stand, and those agents opened
   (`keystone.server.channels`);
@@ -57,6 +61,7 @@ your own) can be its frontend. Routes:
   `GET /shared`, `GET /shared/files/{file_id}`: what a link shows (`keystone.server.shares`);
 - `GET/POST /todos`, `GET/PATCH/DELETE /todos/{id}`, `POST /todos/{id}/start`: the person's to-do list
   (`keystone.server.todos`);
+- `GET /folder`, `GET/PUT/DELETE /folder/{path}`: the files all agents of the person share (`keystone.server.folder`);
 - `GET/PUT/DELETE /threads/{thread_id}/answers/{answer_id}/feedback`, `POST .../problem`,
   `GET /threads/{thread_id}/feedback`, and for the roles that may read them `GET /review`, `GET /review/{code}`: what
   people think of their answers (`keystone.server.feedback`);
@@ -66,6 +71,7 @@ your own) can be its frontend. Routes:
   (`keystone.server.calls`);
 - `GET /chat-apps`, `POST /chat-apps/{name}/code`, `DELETE /chat-apps/{name}`, `POST /chat-apps/{name}/updates`:
   accounts of chat apps linked to people, and what they write there (`keystone.server.chat_apps`);
+- `GET /did`: what was done for the person, and why (`keystone.server.did`);
 - `GET /waiting`: all that waits for the person; `POST /pause`, `POST /resume`: what works without them;
 - `GET /connectors`, `GET/POST /connections`, `POST /connections/finish`, `DELETE /connections/{id}`, `GET /outbox`,
   `GET/PATCH /outbox/{id}`, `POST /outbox/{id}/send`, `discard`: the caller's own mailboxes and calendars, and the
@@ -94,8 +100,12 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from keystone.core.depth import DepthError, depth_named
 from keystone.core.errors import require_extra
+from keystone.core.plugins import import_object
 from keystone.core.principal import thread_key
+from keystone.server.activity import activity_routes
+from keystone.server.assistant import assistant_routes
 from keystone.server.auth import AuthProvider, Person, auth_provider
 from keystone.server.binders import binder_routes
 from keystone.server.brief import brief_routes
@@ -103,20 +113,23 @@ from keystone.server.calls import call_routes
 from keystone.server.capabilities import Capability, capabilities
 from keystone.server.channels import channel_routes
 from keystone.server.chat_apps import chat_app_routes
-from keystone.server.chat_state import newest_question, still_waits
+from keystone.server.chat_state import depth_asked, handed_to, newest_question, still_waits
 from keystone.server.chats import Chats, chat_routes
 from keystone.server.computer import computer_routes
 from keystone.server.config import ServerConfig, one_of, served_agents, server_config
 from keystone.server.connectors import connector_routes
-from keystone.server.errors import Refused, checked_text, no_model, refuse_alike
+from keystone.server.did import did_routes
+from keystone.server.errors import Refused, checked_text, no_model, refuse_alike, refuse_with
 from keystone.server.feedback import feedback_routes
 from keystone.server.files import artifact_routes, attachment_routes, keep_sent_files
+from keystone.server.folder import folder_routes
 from keystone.server.guard import Guard
 from keystone.server.improvements import improvement_routes
 from keystone.server.memory import memory_routes
 from keystone.server.notes import note_routes
 from keystone.server.notices import notice_routes
 from keystone.server.observed import observed_app
+from keystone.server.own_agents import own_agent_routes
 from keystone.server.pace import Pace
 from keystone.server.pages import page_routes
 from keystone.server.pausing import pausing_routes
@@ -164,16 +177,20 @@ ROOM_FOR_HISTORY = 4_000_000
 def _workspace_routes(app: FastAPI, keystone: Keystone, chats: Chats, reach: Reach, starts: Starts) -> list[Any]:
     """What stands around a person's chats: channels, binders, notes, skills, shared ones, their settings, the to-do
     list, what they think of their answers, their mailboxes and calendars, what waits for them, what they are told,
-    their brief, and a pause for all of it. Returns those that have work of their own (`watch`)."""
+    their brief, agents they made, and a pause for all of it. Returns those that have work of their own (`watch`)."""
     channel_routes(app, keystone, chats)
     binder_routes(app, keystone, chats)
     note_routes(app, keystone, chats)
     skill_routes(app, keystone, chats)
     preference_routes(app, keystone)
     todo_routes(app, keystone, chats)
+    folder_routes(app, keystone)
     feedback_routes(app, keystone)
     connector_routes(app, keystone)
     waits = waiting_routes(app, keystone, chats)
+    activity_routes(app, keystone, chats, waits)
+    keystone.services["channels"].threads.waits = waits
+    did_routes(app, keystone, chats)
     pausing_routes(app, keystone, chats, reach)
     timetable: Timetable = keystone.service("timetable", Timetable)
     timetable.again = starts.person
@@ -181,6 +198,7 @@ def _workspace_routes(app: FastAPI, keystone: Keystone, chats: Chats, reach: Rea
         keystone.service("look_back", LookBack)
     chores = [share_routes(app, keystone, chats), notice_routes(app, keystone, chats), timetable]
     brief_routes(app, keystone, waits)
+    own_agent_routes(app, keystone, chats)
     return chores
 
 
@@ -191,7 +209,7 @@ def create_app(keystone: Keystone, config: ServerConfig | None = None, *, auth: 
     records = RunRecords(keystone.storage, lost_after=config.take_over_seconds) if keystone.storage else None
     runs = RunRegistry(retain_seconds=config.keep_runs_seconds, keepalive_seconds=config.keepalive_seconds,
                        stop_seconds=config.stop_seconds, records=records,
-                       most_at_once=config.limits.runs_at_once)
+                       most_at_once=config.limits.runs_at_once, kept_for_person=config.limits.kept_for_person)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -215,6 +233,7 @@ def create_app(keystone: Keystone, config: ServerConfig | None = None, *, auth: 
                            allow_headers=["*"], allow_credentials="*" not in config.cors_origins)
     chores = observed_app(app, keystone)
     refuse_alike(app)
+    refuse_with(app, 422, DepthError)
 
     app.state.auth, app.state.runs = provider, runs
     app.state.pace = Pace(config.limits.requests_per_minute, LastingPace(records.storage) if records else PaceHere())
@@ -231,6 +250,23 @@ def create_app(keystone: Keystone, config: ServerConfig | None = None, *, auth: 
     starts.chats = app.state.chats = chats
     app.state.upkeep = Upkeep(runs, queues, starts.again, [*{*served, *_served_to_others(app, starts)}])
 
+    _question_route(app, chats, starts, served)
+    chat_routes(app, chats, Search(chats, keep=config.search_chats).find)
+    assistant_routes(app, keystone, chats)
+    thread_routes(app, reach, runs, queues, config)
+    _kept_routes(app, keystone, config)
+    app.state.clock = standing_routes(app, keystone, config, starts, reach)
+    chores += _workspace_routes(app, keystone, chats, reach, starts)
+    queue_routes(app, reach, queues, config, served)
+    app.state.chat_apps, app.state.calls = chat_app_routes(app, starts, reach), call_routes(app, starts, reach)
+    for own in config.routes:
+        import_object(own)(app, keystone)
+    return app
+
+
+def _question_route(app: FastAPI, chats: Chats, starts: Starts, served: list[str]) -> None:
+    keystone, runs, config = chats.keystone, chats.runs, app.state.config
+
     @app.post("/agents/{name}")
     async def run(name: str, input_data: RunAgentInput, request: Request, principal: Chat) -> StreamingResponse:
         one_of(served, name)
@@ -238,6 +274,8 @@ def create_app(keystone: Keystone, config: ServerConfig | None = None, *, auth: 
             raise no_model()
         await chats.refuse_deleted(principal, input_data.thread_id)
         input_data = await keep_sent_files(app, name, principal, input_data)
+        depth_named(keystone.builder.depths, depth_asked(input_data))
+        handed_to(keystone.agent(name), input_data)
         newest = newest_question(input_data)
         if newest is not None:
             checked_text(str(newest.content), config.max_question_chars)
@@ -245,15 +283,6 @@ def create_app(keystone: Keystone, config: ServerConfig | None = None, *, auth: 
                 keystone, name, principal, input_data):
             raise Refused(409, "question.answered", "nothing waits for this answer: it was given already")
         return stream(runs, await starts.asked(name, principal, input_data), request)
-
-    chat_routes(app, chats, Search(chats, keep=config.search_chats).find)
-    thread_routes(app, reach, runs, config)
-    _kept_routes(app, keystone, config)
-    app.state.clock = standing_routes(app, keystone, config, starts, reach)
-    chores += _workspace_routes(app, keystone, chats, reach, starts)
-    queue_routes(app, reach, queues, config, served)
-    app.state.chat_apps, app.state.calls = chat_app_routes(app, starts, reach), call_routes(app, starts, reach)
-    return app
 
 
 def _kept_routes(app: FastAPI, keystone: Keystone, config: ServerConfig) -> None:
@@ -308,5 +337,6 @@ def _info_routes(app: FastAPI, keystone: Keystone, config: ServerConfig, served:
         for name in served:
             spec = keystone.agent(name)
             listed.append({"name": name, "label": keystone.label(name), "description": spec.description,
-                           "kind": spec.kind, "path": f"/agents/{name}"})
+                           "kind": spec.kind, "path": f"/agents/{name}", "role": spec.role,
+                           "can_call": app.state.calls.may_call(name)})
         return listed

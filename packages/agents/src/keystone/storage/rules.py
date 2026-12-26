@@ -22,7 +22,7 @@ class RuleStore(Protocol):
 
 
 def _same_calls(one: Rule, other: Rule) -> bool:
-    return (one.tool, one.where) == (other.tool, other.where)
+    return (one.tool, one.where, one.chat) == (other.tool, other.where, other.chat)
 
 
 class RulesHere:

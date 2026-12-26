@@ -11,12 +11,13 @@ from typing import Annotated
 import typer
 
 from keystone.cli.check import ProjectOption, said_plainly
-from keystone.computer.config import IMAGE
+from keystone.computer.config import IMAGE, ComputerConfig
+from keystone.computer.ready import compose
 from keystone.core.project import load_project
+from keystone.core.shell import SandboxError
 from keystone.sandbox.config import CODE_IMAGE, SandboxConfig
 from keystone.sandbox.owner import containers, is_gone, project_id
 from keystone.sandbox.places import Place
-from keystone.sandbox.shell import SandboxError
 
 sandbox = typer.Typer(help="The sandbox that code written by a model runs in.", no_args_is_help=True)
 computer = typer.Typer(help="The computer that agents with `computer:` use.", no_args_is_help=True)
@@ -81,6 +82,16 @@ def build_computer(image: Annotated[str, typer.Option(help="Name for the image (
                    binary: Binary = "docker") -> None:
     """Build the image on this machine: a small Linux desktop with a browser (about 2 GB to fetch)."""
     _build("keystone.computer", image, binary)
+
+
+@computer.command("compose")
+def compose_computers(project: ProjectOption = None,
+                      places: Annotated[int, typer.Option(min=1, help="Computers that stand ready")] = 2) -> None:
+    """Print the compose file for computers that stand ready (`computer: {machine: ready}`), as the project's
+    `computer:` section describes them."""
+    with said_plainly():
+        config: ComputerConfig = load_project(project).section("computer")
+    typer.echo(compose(config, places), nl=False)
 
 
 @computer.command("setup")

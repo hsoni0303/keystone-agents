@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -15,8 +16,8 @@ from pptx.oxml.ns import qn
 from pptx.util import Pt
 from pydantic import Field
 
-from keystone.artifacts.canvas import GRID, INK, MUTED, SOFT
-from keystone.artifacts.charts import ChartSpec, plan
+from keystone.artifacts.canvas import GRID, INK, MUTED, SOFT, TEXT
+from keystone.artifacts.charts import Chart, ChartSpec, plan
 from keystone.artifacts.content import (
     Content,
     DocumentSpec,
@@ -33,7 +34,7 @@ from keystone.artifacts.content import (
 from keystone.artifacts.diagrams.fit import Room
 from keystone.artifacts.diagrams.spec import DiagramSpec
 from keystone.artifacts.diagrams.spec import plan as plan_diagram
-from keystone.artifacts.drawing import draw, in_words, png
+from keystone.artifacts.drawing import draw, in_words, png, row_height
 from keystone.artifacts.kinds import ARTIFACT_KINDS, ArtifactKind, ArtifactSpec, File, Made, file_name
 from keystone.artifacts.material import Material
 from keystone.core.words import phrase
@@ -48,6 +49,30 @@ DRAWN, ABOVE_DIAGRAM = 620.0, 42.0
 TITLE_ONLY = 5
 """The default template's layout that has a title and nothing else."""
 ABOUT = phrase("About the data")
+SMALLEST, BETWEEN = 11.0, 8.0
+"""The size below which no bullet is written, and the room after each."""
+SMALLEST_NAME, AROUND_BARS = 8.0, 40.0
+"""The size below which nobody reads a chart's names from a slide, and what its title takes of its height at least."""
+_NUMBERS = ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+_SLIDES = re.compile(rf"(?P<about>\b(?:to|than|about|around|most|least|or|slide|slides)\s+|[-–/])?"
+                     rf"\b(?P<n>\d{{1,2}}|{'|'.join(_NUMBERS)})(?:[\s-]+(?!(?:of|or|to|and)\b)[a-z]+)?[\s-]+"
+                     r"(?:slides\b|slide[\s-]+(?:deck|presentation)\b)", re.IGNORECASE)
+
+
+def slides_asked(text: str) -> int | None:
+    """How many slides a request in English asks for; None where it leaves that open or says two things."""
+    found = {None if m["about"] else _NUMBERS.index(n) + 2 if (n := m["n"].lower()) in _NUMBERS else int(n)
+             for m in _SLIDES.finditer(text)}
+    return found.pop() if len(found) == 1 else None
+
+
+def most_bars(chart: Chart, body: Box) -> int | None:
+    """How many of a chart's names can be read at the size it has on a slide; None: all of them."""
+    if chart.positions is not None or chart.form not in ("bars", "columns", "stacked"):
+        return None
+    room = body.height * TEXT / SMALLEST_NAME - AROUND_BARS
+    most = int(room / row_height(chart))
+    return most if len(chart.labels) > most else None
 
 
 @dataclass(frozen=True)
@@ -59,6 +84,10 @@ class Box:
 
     def emu(self) -> tuple[Pt, Pt, Pt, Pt]:
         return Pt(self.x), Pt(self.y), Pt(self.width), Pt(self.height)
+
+
+def _beside_marks(box: Box) -> Box:
+    return Box(0, 0, box.width - 16, box.height)
 
 
 def slide_body(figures: bool, beside: bool) -> tuple[Box, Box]:
@@ -99,6 +128,9 @@ class SlidesSpec(DocumentSpec):
     slides: list[SlideSpec] = Field(min_length=1, max_length=30)
 
     def problems(self, material: Material) -> Iterator[tuple[str, str]]:
+        wanted, there = slides_asked(material.asked), len(self.slides)
+        if wanted and not max(wanted - 2, 1) <= there <= wanted:  # code adds the first slide, and the one on the data
+            yield "slides", f"{wanted} slides were asked for and there are {there}: write {wanted}"
         for n, slide in enumerate(self.slides):
             at = f"slides[{n}]"
             shown = sum(one is not None for one in (slide.chart, slide.table, slide.diagram))
@@ -113,11 +145,16 @@ class SlidesSpec(DocumentSpec):
                 if len(material.text(bullet)) > most:
                     yield f"{at}.bullets[{i}]", f"longer than {most} characters: say it shorter, or in the notes"
             if slide.chart is not None:
-                yield from ((f"{at}.chart", why) for _, why in slide.chart.problems(material))
+                wrong = [why for _, why in slide.chart.problems(material)]
+                yield from ((f"{at}.chart", why) for why in wrong)
+                room = slide_body(bool(slide.figures), bool(slide.bullets))[1]
+                if not wrong and (names := most_bars(plan(slide.chart, material), room)) is not None:
+                    yield f"{at}.chart", (f"its names would be too small to read on a slide: set `top` to {names} or "
+                                          "less, or make it more slides")
             if slide.diagram is not None:
-                room = room_on(slide_body(bool(slide.figures), bool(slide.bullets))[1])
+                drawn = room_on(slide_body(bool(slide.figures), bool(slide.bullets))[1])
                 yield from ((f"{at}.diagram.{place}".rstrip("."), why)
-                            for place, why in slide.diagram.faults(material, room))
+                            for place, why in slide.diagram.faults(material, drawn))
             if slide.table is not None:
                 columns = COLUMNS_BESIDE if slide.bullets else COLUMNS
                 yield from ((f"{at}.table", why) for why in slide.table.faults(material, ROWS, columns))
@@ -188,12 +225,13 @@ class Deck:
               after: float = 0) -> float:
         """The largest size at which the texts fit into the box."""
         size = most
-        while size > least:
-            lines = sum(len(self.font.lines(t, size, box.width - size, 99, bold=bold)) or 1 for t in texts)
-            if lines * size * 1.2 + len(texts) * after <= box.height:
-                break
+        while size > least and not self._fits(texts, box, size, bold=bold, after=after):
             size -= 1
         return size
+
+    def _fits(self, texts: list[str], box: Box, size: float, *, bold: bool = False, after: float = 0) -> bool:
+        lines = sum(len(self.font.lines(t, size, box.width - size, 99, bold=bold)) or 1 for t in texts)
+        return lines * size * 1.2 + len(texts) * after <= box.height
 
     def _write(self, frame: Any, texts: list[str], size: float, color: str, *, bold: bool = False,
                align: Any = PP_ALIGN.LEFT, anchor: Any = MSO_ANCHOR.TOP, after: float = 0) -> None:
@@ -236,9 +274,8 @@ class Deck:
             slide.notes_slide.notes_text_frame.text = clean(part.notes)
 
     def _bullets(self, slide: Any, box: Box, texts: list[str]) -> None:
-        after = 8.0
-        size = self._size(texts, Box(0, 0, box.width - 16, box.height), 20, 11, after=after)
-        self._text(slide, box, texts, size, after=after)
+        size = self._size(texts, _beside_marks(box), 20, SMALLEST, after=BETWEEN)
+        self._text(slide, box, texts, size, after=BETWEEN)
         for paragraph in slide.shapes[-1].text_frame.paragraphs:
             properties = paragraph._p.get_or_add_pPr()
             properties.set("marL", str(int(Pt(16))))
@@ -303,11 +340,14 @@ class Deck:
             self._text(slide, Box(box.x, y + tall + 3, box.width, 14), [content.remark], 10, MUTED)
 
     def about(self) -> None:
-        """Where the figures come from, last."""
+        """Where the figures come from, last; on as many slides as it takes."""
         lines = [*self.document.caveats, *self.document.sources]
-        if lines:
-            box = Box(EDGE, TOP, WIDTH - 2 * EDGE, BOTTOM - TOP)
-            self._bullets(self._new(self.material.say(ABOUT)), box, lines)
+        box = Box(EDGE, TOP, WIDTH - 2 * EDGE, BOTTOM - TOP)
+        while lines:
+            here = next((n for n in range(len(lines), 1, -1) if self._fits(
+                lines[:n], _beside_marks(box), SMALLEST, after=BETWEEN)), 1)
+            self._bullets(self._new(self.material.say(ABOUT)), box, lines[:here])
+            lines = lines[here:]
 
     def finish(self) -> bytes:
         out = io.BytesIO()

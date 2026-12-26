@@ -1,6 +1,6 @@
 # Server and UI
 
-`keystone serve` puts your agents behind HTTP, so that many people can use them at once: each with their own chats, files and memory. It speaks [AG-UI](https://docs.ag-ui.com), an open protocol between agents and front ends. Any client that speaks it can be yours (CopilotKit, assistant-ui, or your own page). keystone brings none.
+`keystone serve` puts your agents behind HTTP, so that many people can use them at once: each with their own chats, files and memory. It speaks [AG-UI](https://docs.ag-ui.com), an open protocol between agents and front ends. The page for it is [keystone-frontend](https://github.com/hsoni0303/keystone-frontend), a repository of its own: take all of it or only the parts you want. Any other client that speaks AG-UI works too (CopilotKit, assistant-ui, or your own page).
 
 ## Try it
 
@@ -37,6 +37,15 @@ Send the question again with the `id` it had and the new text. The chat goes on 
 
 With a database, the last 20 questions can be changed (`storage.keep_states`). For an older one the run ends with `RUN_ERROR` and the code `chat.too_long_ago`, and the chat stays as it was.
 
+### What a question can say besides
+
+In `forwardedProps`:
+
+| Field | |
+|---|---|
+| `depth` | [how deep](bounds-and-aim.md#how-deep-to-look) to look: a step of the project's `depth:`. Another is a `422 depth.unknown` |
+| `hand_on_to` | the agent that is to [answer in this chat](assistant.md#handing-a-question-on-in-the-same-chat) in place of the one asked. One it doesn't hand on to is a `422 agent.not_handed_to` |
+
 ## When a run waits for the person
 
 A run stops when an agent asks something, or wants to use a tool that needs a yes. The client gets the event `on_interrupt`. `GET /threads/{id}/messages` lists the same under `waiting`, each with its `id`, so it can be answered days later.
@@ -63,8 +72,9 @@ A second answer to the same question is refused with `409 question.answered`.
 | `POST /agents/{name}` | Ask, or answer a run that waits. The reply is a stream of events |
 | `GET /threads/{id}/runs/{run}/stream` | Attach to a run again: what was missed (`Last-Event-ID` or `?after=`), then live |
 | `POST /threads/{id}/runs/{run}/cancel` | Stop it |
+| `GET /threads/{id}/workflows`, `POST /threads/{id}/calls/{call_id}/stop` | What its agents did [piece by piece](workflows.md#what-a-client-sees); stop one of them, the others go on |
 | `POST /threads/{id}/steer` | A message to the agents at work: `{"text": "only this year"}` |
-| `POST /threads/{id}/answer-now` | Stop working and answer with what is there |
+| `POST /threads/{id}/answer-now` | Stop working and answer with what is there. A model that is still only thinking is asked again at once; a reply that has begun is kept |
 | `/threads/{id}/queue` | Questions that wait for the running one: list, add, edit, move, remove, pause; `…/{item}/run` starts one now, `…/{item}/steer` sends it to the running one |
 | `/threads/{id}/unread/{message}` | A message that came too late to be read: `POST …/ask` asks it, `DELETE` drops it |
 
@@ -74,9 +84,10 @@ A run goes on when the connection closes.
 
 | Route | What it does |
 |---|---|
-| `GET /threads` | The person's chats, the last used first. Each says what its last run does: `working`, `waiting`, `finished`, `failed` or `cancelled`. `?archived=true` for those put away |
+| `GET /threads` | The person's chats, the last used first. Each says what its last run does: `working`, `waiting`, `finished`, `failed` or `cancelled`. `?archived=true` for those put away, `?all=true` for the chats of standing agents too |
+| `GET /assistant` | the person's [one lasting chat](assistant.md#the-lasting-chat) with the agent of `role: assistant`: `agent`, `label`, `thread_id`, and all of `GET /threads/{id}/messages`, with its news between the messages (`news`) |
 | `GET`, `PATCH`, `DELETE /threads/{id}` | One chat; change `title`, `pinned` or `archived`; delete it with everything kept for it. A question brings an archived chat back |
-| `GET /threads/{id}/messages` | What was said, what waits (`waiting`), and the run to attach to (`running`) |
+| `GET /threads/{id}/messages` | What was said, each with its time (`at`), what waits (`waiting`), the run to attach to (`running`), which `agent` answered last, and `sent_meanwhile`: what the person sent while a question was worked on (`question`: its id, `id`, `text`) |
 | `/improvements` | what was found to make agents better, for the roles that may change them: [improve](improve.md) |
 | `/binders`, `/notes`, `/skills`, `/preferences`, `/notices`, `/shares`, `/shared` | what a person keeps, sets, is told and shares: [binders](binders.md), [notes](notes.md), [skills](skills.md), [preferences](preferences.md), [notices](notices.md), [shares](shares.md) |
 | `/brief` | the person's [brief each morning](brief.md): whether, when, which sections |
@@ -91,10 +102,15 @@ A run goes on when the connection closes.
 | Route | What it does | Guide |
 |---|---|---|
 | `GET /waiting` | Everything that waits for the person, in one list | [To-do lists](todos.md#what-waits-for-a-person) |
+| `GET /activity` | What was done while the person was away, what goes on, what comes next | [Standing agents](standing-agents.md#while-you-were-away) |
+| `GET /did` | All that was done for the person and why, a page at a time | [Standing agents](standing-agents.md#while-you-were-away) |
+| `/own-agents`, `/threads/{id}/own-agent`, `/team` | Agents the person made, whose a chat is, and whom of the team they do without | [Agents that people make](own-agents.md) |
 | `POST /pause`, `POST /resume` | Hold everything that works for the person without them, and let it go on | [Standing agents](standing-agents.md#pause-everything) |
 | `/standing` | Agents that run by themselves, and what they told (`/standing/news`) | [Standing agents](standing-agents.md) |
-| `/channels`, `PUT /threads/{id}/channel`, `GET /threads/{id}/opened` | Topics that chats stand under, and chats that agents opened | [Channels and threads](channels.md) |
+| `POST /hooks/{id}` | Another system wakes a standing agent, with a signed call | [Standing agents](standing-agents.md#woken-by-another-system) |
+| `/channels`, `PUT /threads/{id}/channel`, `GET /threads/{id}/opened`, `GET /work` | Topics that chats stand under, and chats that agents opened | [Channels and threads](channels.md) |
 | `/todos` | The list a person shares with their agents | [To-do lists](todos.md) |
+| `/folder` | The files a person shares with their agents: list, read, upload, delete | [A folder for each person](folder.md) |
 | `/connectors`, `/connections`, `/outbox` | The person's mailboxes and calendars, and the drafts that wait for them to be sent | [Mail and calendar](connectors.md) |
 | `/speech`, `/speech/transcribe`, `/threads/{id}/messages/{message}/speech` | A recording as text, an answer read aloud | [Voice](voice.md) |
 | `POST /calls`, WebSocket `/calls/line` | A live call in one of the person's chats | [Live calls](live-calls.md) |
@@ -112,8 +128,8 @@ A run goes on when the connection closes.
 
 | Route | What it does |
 |---|---|
-| `GET /agents` | Whom one can talk to |
-| `GET /capabilities` | Each feature: on or off for this person, and why it is off. A client can hide what is off |
+| `GET /agents` | Whom one can talk to. `role` is `assistant` for the one agent each person has, `can_call` says whether it takes calls |
+| `GET /capabilities` | Each feature: on or off for this person, and why it is off. A client can hide what is off. `files` and `artifacts` say in `keep_days` how long they are kept, `null`: until they are deleted. `standing`, `own_agents` and `approvals` name in `parts` what of theirs the project switched on: `try`, `fewer`, `webhook`, `updates`; `team`; `from_chat`. A project adds features of its own in Python: `ks.own_features["map"] = lambda person: None` (or the reason why it is off for them) |
 | `GET /health`, `GET /ready` | Is it up; is it taking questions (503 while it stops, or while its database or a model server doesn't answer) |
 
 **Lists** that can grow come in pages: `?limit=` (50, at most 200) and `?after=` the `next` of the page before.
@@ -128,7 +144,8 @@ What an event holds is in `value.data`. `value` also names the `type`, the `agen
 
 | Event | Sent when | Data |
 |---|---|---|
-| `answer` | the checked answer is there | `text`, `doubts` (what is not certain, in words for the reader; `text` ends with them), `flags` (the same for a developer), `data`, `data_as_of`, `figures` (each with its value, unit and how it reads) |
+| `answer` | the checked answer is there | `text`, `doubts` (what is not certain, in words for the reader; `text` ends with them), `flags` (the same for a developer), `data`, `data_as_of`, `figures` (each with its `value`, `unit`, how it `reads` and its `meaning`, where the tool gave one) |
+| `answer.left_out` | statements the checks still refused were taken out ([`refused: leave_out`](first-team.md)) | `count` |
 | `chat.titled` | the chat got its name | `thread_id`, `title` |
 | `run.carried_on` | another server goes on with the run | `run_id` |
 | `steer.unread` | the run ended before anyone read a message | `id`, `text`, `why` |
@@ -144,10 +161,12 @@ What an event holds is in `value.data`. `value` also names the `type`, the `agen
 | `board.changed` | a piece of the team's work moved, where the team has a [board](working-together.md) | `pieces`: each with `id`, `member`, `need`, `status`, `call`, `waits_for`; a suggested one also `by`, `why` |
 | `remote.status` | an agent elsewhere says how far it is | `state`, `text` |
 | `results.held` | a tool's result was kept | `result_id`, `kind`, `source` |
+| `tool.called` | a tool begins to run: not while it waits for a yes | `tool`, `id` of the call |
 | `tool.failed` | a tool failed | `tool`, `error` |
-| `workflow.started`, `workflow.phase_started`, `workflow.phase_ended`, `workflow.ended` | a lead [works through a list](workflows.md) with its members | the phases; each with how many pieces, and how many were done, failed or not run |
+| `workflow.started`, `workflow.phase_started`, `workflow.piece_started`, `workflow.piece_ended`, `workflow.phase_ended`, `workflow.ended` | a lead [works through a list](workflows.md) with its members | the phases; each with how many pieces, and how many were done, failed or not run |
 | `tool.left_at_work`, `tool.came_back` | a [slow tool](slow-tools.md) goes on while its agent does other work; what it brought is there | `name`, `tool`; the second also `seconds` |
 | `task.step_started`, `task.step` | a step of a data task began or ended | `step`; `doing`, then `ok` |
+| `answer.part` | in a live call: a checked sentence of an answer that is still being written | `text` |
 | `answer.refused`, `report.refused` | the checks sent a draft back | `problems`, `attempt` |
 | `answer.accepted`, `report.accepted` | a draft passed, or went out with flags | `flags`, `attempts` |
 | `answer.sent_back` | sent beside `answer.refused` when the agent ends in plain text; show one of the two | `target`, `problems` (how many), `attempt` |
@@ -160,11 +179,19 @@ What an event holds is in `value.data`. `value` also names the `type`, the `agen
 | `connection.needed` | a tool wants an [account](connectors.md) that the person hasn't connected, or has to connect again. Show them the way there | `provider`, `why` |
 | `standing.repeated` | code gave a standing agent's [answer again](standing-agents.md#the-same-answer-with-new-figures) | `standing` (`id`, `name`, `reads`: how many calls) |
 | `standing.proposed` | a [standing agent](standing-agents.md) waits to be confirmed | `standing` |
-| `thread.opened`, `channel.opened` | an agent opened a [chat or a channel](channels.md) | `thread_id`, `title`, `channel`; `channel` |
+| `thread.opened`, `channel.opened` | an agent opened a [chat or a channel](channels.md) | `thread_id`, `title`, `channel`, `agent`, `depth`, `takes` (the seconds such work mostly takes, `null` until five were done); `channel` |
+| `work.sent_on` | a tool of the assistant was not run: longer work goes to [a chat of its own](assistant.md#longer-work-leaves-the-chat) | `tool` |
+| `work.handed_on` | another agent answers [in this chat instead](assistant.md#handing-a-question-on-in-the-same-chat): attach to that run | `agent`, `run_id` |
 | `skill.opened`, `skill.kept` | an agent follows one of the person's [skills](skills.md), or wrote one down that they agreed to | `id`, `name` |
 | `todo.added`, `todo.changed`, `todo.reported` | an agent wrote on the [to-do list](todos.md) | `id`, `title`; the first two also `state` |
 | `action.allowed` | a tool ran without asking, by a [standing rule](rules.md) | `tool`, `rule` |
-| `memory.saved` | something was [remembered](memory.md) | `kind`, `key`, `text` |
+| `action.checked` | code looked whether an [action worked](tools.md#your-own) | `tool`, `id`, `worked` (`null`: can't be told) |
+| `rule.offered` | the person said a [stricter rule](rules.md#said-in-the-chat); it holds in this chat | `id`, `tool`, `may`, `said` |
+| `agent.made`, `agent.changed`, `agent.deleted` | the person said yes to [an agent of their own](own-agents.md), or to a change | `id`, `name` |
+| `memory.saved` | something was [remembered](memory.md) | `kind`, `key`, `text`, `before`, `source` |
+| `computer.not_opened` | an address was refused, or did not open: nothing new is on the screen | `site`, `why` |
+| `folder.saved` | an agent wrote a file into the person's [folder](folder.md) | `path`, `by`, `how` (`data`, `text`, `program`) |
+| `research.wants_person` | a watched [research](research.md) met a page that lets only a person in: take the computer and give it back, or say no by giving it back without taking it | `url`, `site`, `wants`, `seconds` |
 | `computer.used` | an agent used its [computer](computer.md) | `part`, `did` |
 | `sandbox.moved` | a [sandbox](sandboxes.md) failed and the work went on in another | `why`, `repeated`, `lost`, `changed`, `seconds` |
 | `sandbox.left_out`, `sandbox.taken_back` | a place for sandboxes is not used for a while; it works again | `place`; the first also `why`, `seconds` |
@@ -218,11 +245,30 @@ server:
 
 If work goes on while people are away, add `again`: see [Tokens](storage.md#tokens).
 
+## Routes of your own
+
+`server.routes` names functions that add routes to this server, by import path. Each gets the app and the Keystone:
+
+```python
+from keystone.server.auth import Person
+
+def hours(app, keystone):
+    @app.get("/hours")
+    async def told(person: Person):          # refused without a sign-in, as every other route
+        return {"open": "ten to four"}
+```
+
+```yaml
+server: {routes: ["library_app.routes:hours"]}
+```
+
+They come after the server's own, so none of those can be replaced.
+
 ## Names of chats
 
 A chat is called by its first question until a model names it: one short call beside the run. The client hears of it as `keystone.chat.titled`. "Hello" gets no name; the next question tries again, three at most. A title the person gives stays.
 
-`server.title_model` picks a small model for it; `off` keeps the first question. With a model that thinks, say what `low` means under `effort_params` (see `examples/museum`): naming then took 0.5 s here instead of up to 7.
+`server.title_model` picks a small model for it; `off` keeps the first question. A first line in square brackets, where an app says what is on the screen (`[Screen: spring show]`), is left out of it. With a model that thinks, say what `low` means under `effort_params` (see `examples/museum`): naming then took 0.5 s here instead of up to 7.
 
 ## Files people attach
 
@@ -234,7 +280,7 @@ curl --data-binary @budget.xlsx "http://127.0.0.1:8000/threads/t1/attachments?na
 
 or as a `document` part of an AG-UI message, with the bytes in it (`source.type: data`) and its name in `metadata.filename`. A part that only gives an address is refused. Only the person who attached a file can reach it. What a file says is data, never an instruction; answers cite it by name and page.
 
-A table keeps 50,000 rows, and a file a million cells. What is over is left out, and the attachment's note says how much: "table 1: only the first 50,000 of 81,204 rows were read". Raise `files.read.max_rows` and `files.read.max_cells` for more. 50,000 rows of eight columns took one second to read here and about 60 MB in the server.
+A column's unit is read from its name or its cells: `rain (mm)`, `rain_mm`, `price_eur`, `£24`. A table keeps 50,000 rows, and a file a million cells. What is over is left out, and the attachment's note says how much: "table 1: only the first 50,000 of 81,204 rows were read". Raise `files.read.max_rows` and `files.read.max_cells` for more. 50,000 rows of eight columns took one second to read here and about 60 MB in the server.
 
 ## Stopping the server
 

@@ -12,7 +12,7 @@ from pydantic import Field
 from keystone.core.principal import Owned
 from keystone.core.results import utcnow
 from keystone.storage.owned import LastingOwned, OwnedHere
-from keystone.storage.shared import PAGE, Place, newest, paged
+from keystone.storage.shared import PAGE, Place, newest, one_at_a_time, paged
 
 
 class Binder(Owned):
@@ -36,6 +36,11 @@ class Filed:
 class BinderStore(Protocol):
     async def keep(self, record: Binder, *, most: int) -> bool:
         """Keep a new one; False when the person has `most` already."""
+        ...
+
+    async def named(self, record: Binder, *, most: int) -> Binder | None:
+        """The person's binder of that name, or this new one, kept; None when they have `most` already. Two that ask at
+        once are given the same."""
         ...
 
     async def get(self, owner: str, id: str) -> Binder | None: ...
@@ -67,6 +72,10 @@ def _named(binder: Binder) -> tuple[str, str]:
     return binder.name.casefold(), binder.id
 
 
+def _of_name(binders: list[Binder], name: str) -> Binder | None:
+    return next((b for b in binders if b.name.casefold() == name.casefold()), None)
+
+
 class BindersHere(OwnedHere[Binder]):
     """Binders kept in this process."""
 
@@ -76,6 +85,11 @@ class BindersHere(OwnedHere[Binder]):
 
     async def all(self, owner: str) -> list[Binder]:
         return sorted(self._of(owner), key=_named)
+
+    async def named(self, record: Binder, *, most: int) -> Binder | None:
+        if there := _of_name(self._of(record.owner), record.name):
+            return there
+        return record if await self.keep(record, most=most) else None
 
     async def delete(self, owner: str, id: str) -> Binder | None:
         gone = await super().delete(owner, id)
@@ -101,6 +115,15 @@ class LastingBinders(LastingOwned[Binder]):
 
     async def all(self, owner: str) -> list[Binder]:
         return sorted(await self._all("owner = %s", (owner,)), key=_named)
+
+    async def named(self, record: Binder, *, most: int) -> Binder | None:
+        async with self.storage.connection() as conn, conn.transaction():
+            await one_at_a_time(conn, self.table, record.owner)
+            rows = await (await conn.execute("SELECT body FROM keystone_binder WHERE owner = %s",
+                                             (record.owner,))).fetchall()
+            if there := _of_name([Binder.model_validate(row["body"]) for row in rows], record.name):
+                return there
+            return record if await self._kept(conn, record, most) else None
 
     async def put(self, thread: str, binder: str | None) -> None:
         if binder is None:

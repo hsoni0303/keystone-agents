@@ -19,13 +19,16 @@ USER_HEADER, ROLES_HEADER = "x-keystone-user", "x-keystone-roles"
 """How a caller says who they are to a server for development, which believes them."""
 
 
+DEFAULT_WORKSPACE = "default"
+
+
 class Principal(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     user_id: str
     name: str | None = None
     """How colleagues read them; None: their user id."""
-    workspace: str = "default"
+    workspace: str = DEFAULT_WORKSPACE
     scopes: frozenset[str] = Field(default_factory=frozenset)
     roles: frozenset[str] = Field(default_factory=frozenset)
     token: SecretStr | None = None

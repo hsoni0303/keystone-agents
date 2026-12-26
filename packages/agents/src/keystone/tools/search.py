@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Literal, Protocol
 
 import httpx
 from pydantic import BaseModel
 
+from keystone.core.addresses import on_site
 from keystone.core.errors import KeystoneError
 from keystone.core.http import bearer, client, request_with_retry
 from keystone.core.plugins import Registry, import_object, registry
@@ -195,8 +196,10 @@ for _provider in (SearXNG, Tavily, Brave, Exa, LangChainSearch):
 class WebSearch:
     """The configured providers, tried in order until one answers."""
 
-    def __init__(self, config: WebSearchConfig, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self.config = config
+    def __init__(self, config: WebSearchConfig, transport: httpx.AsyncBaseTransport | None = None, *,
+                 blocked: Sequence[str] = ()) -> None:
+        """`blocked`: sites that are left out of what is found."""
+        self.config, self.blocked = config, list(blocked)
         self.providers: list[SearchProvider] = [SEARCH_PROVIDERS.get(p.provider)(p, transport)
                                                 for p in config.providers()]
 
@@ -205,7 +208,8 @@ class WebSearch:
         failures: list[str] = []
         for provider in self.providers:
             try:
-                return provider.name, await provider.search(query), failures
+                hits = await provider.search(query)
+                return provider.name, [h for h in hits if not on_site(h.url, self.blocked)], failures
             except (KeystoneError, httpx.HTTPError, ValueError) as exc:
                 failures.append(exc.in_a_list if isinstance(exc, KeystoneError) else f"{type(exc).__name__}: {exc}")
         raise SearchFailedError("every web search provider failed: " + "; ".join(failures))

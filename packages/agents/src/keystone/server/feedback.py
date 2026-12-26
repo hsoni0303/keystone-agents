@@ -71,8 +71,10 @@ def feedback_routes(app: FastAPI, keystone: Keystone) -> None:
         return {"code": await book().report(person, thread_id, answer_id, body.note if body else "")}
 
     @app.get("/review")
-    async def review(reader: Reader, page: Paged) -> dict[str, Any]:
-        found, more = await page.of(partial(book().bad, reader), lambda a: (a.created_at, a.run_id))
+    async def review(reader: Reader, page: Paged, sent_back: bool = False) -> dict[str, Any]:
+        """`sent_back`: also answers of which a check refused a draft; each names the checks."""
+        found, more = await page.of(partial(book().bad, reader, sent_back=sent_back),
+                                    lambda a: (a.created_at, a.run_id))
         scores = await book().scores(found)
         return {"answers": [for_review(a, [s for s in scores if s.run_id == a.run_id]) for a in found], "next": more}
 

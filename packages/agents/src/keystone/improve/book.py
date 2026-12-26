@@ -97,4 +97,5 @@ def shown(one: Proposed) -> dict[str, Any]:
     """One in a list: what would change and why it is thought better."""
     found = found_in(one)
     return one.model_dump(mode="json", exclude={"found"}) | {
-        "before": found.before, "lessons": found.lessons, "why": found.decision.why if found.decision else []}
+        "before": found.before, "lessons": found.lessons, "why": found.decision.why if found.decision else [],
+        "measured": {k: m.model_dump() for k, m in found.decision.measured.items()} if found.decision else {}}

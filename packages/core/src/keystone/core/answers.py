@@ -56,6 +56,8 @@ class AnswerRecord(BaseModel):
     error: str | None = None
     """The code of the error its person was given."""
     flags: list[str] = Field(default_factory=list)
+    sent_back: list[str] = Field(default_factory=list)
+    """The checks that refused a draft of it before it went out."""
     evidence: str = ""
     """What the agents read for it, for a judge."""
     steps: list[dict[str, Any]] = Field(default_factory=list)
@@ -102,6 +104,7 @@ def wrong_with(answer: AnswerRecord, scores: Sequence[Score]) -> list[str]:
     """What speaks against an answer, in few words of our own or its person's, so that alike ones can be counted."""
     found = [answer.error or "failed"] if answer.outcome == "failed" else []
     found += ["a check's warning"] if answer.flags else []
+    found += [f"sent back: {check}" for check in answer.sent_back]
     for score in (s for s in scores if not s.good):
         plain = {RATING: "rated down", PROBLEM: "reported"}.get(score.name, score.name)
         found += [f"judge: {score.name}"] if score.source == "judge" else score.reasons or [plain]
@@ -111,7 +114,7 @@ def wrong_with(answer: AnswerRecord, scores: Sequence[Score]) -> list[str]:
 def for_review(answer: AnswerRecord, scores: Sequence[Score]) -> dict[str, Any]:
     """An answer for who looks after the app: what was asked and answered, not who asked."""
     kept = answer.model_dump(mode="json", include={
-        "run_id", "agent", "question", "text", "outcome", "error", "flags", "tokens", "cost", "seconds",
+        "run_id", "agent", "question", "text", "outcome", "error", "flags", "sent_back", "tokens", "cost", "seconds",
         "trace_id", "created_at"})
     return kept | {"code": answer.support, "thread_id": public_thread(answer.thread),
                    "wrong": wrong_with(answer, scores), "scores": [said(s) for s in scores]}

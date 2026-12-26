@@ -61,7 +61,8 @@ def _left_out(ref: str, values: list[Any]) -> str | None:
     if not other or len(other) == len(values):
         return None
     shown = ", ".join(sorted({"missing" if v is None else repr(v) for v in other})[:3])
-    return f"{len(other)} of the {len(values)} values in {{{ref}}} are no figures ({shown}) and are left out"
+    column = ref.rpartition(".")[2]  # by its name: a reference to a list can't stand in the text of an answer
+    return f"{len(other)} of the {len(values)} values of {column} are no figures ({shown}) and are left out"
 
 
 def _column_unit(found: Resolved) -> str | None:
@@ -136,13 +137,13 @@ def calculate_tool(constants: tuple[float, ...] | list[float] = DEFAULT_CONSTANT
             bound, names, inputs, caveats = bind_references(expression, ctx)
             outcome = Evaluator(names | _this_moment(ctx), constants=allowed).run(bound)
         except KeystoneError as exc:
-            return cannot("Can't compute", exc, ctx)
+            return cannot("Can't compute", exc, ctx, quoted_from)
         if not is_number(outcome.value):
             return refused("Can't compute: the expression must give a number.")
         try:
             given = given_unit(normalize_unit(unit), (q.unit for q in names.values())) if unit else None
         except KeystoneError as exc:
-            return cannot("Can't hold the result", exc, ctx)
+            return cannot("Can't hold the result", exc, ctx, quoted_from)
         if given != outcome.unit and given in A_HOUR and outcome.unit in A_HOUR:
             return refused(f"Can't hold the result: it is worked out in {outcome.unit}, not in {unit}. Write "
                            "in_hours(...) around it for hours, or leave `unit` out.")

@@ -159,5 +159,4 @@ For a form that is missing, such as a timeline or a floor plan, write a kind wit
 - Frames inside frames, lanes for each department, loops and alternatives in a sequence, timelines, state and Gantt charts, mind maps.
 - Shapes that can be moved in PowerPoint.
 - Long chains folded into two columns: past about 14 steps in one line, the text gets small.
-- Chinese and Japanese text is broken only at spaces.
 - In PDF and PNG files, text in joined scripts is drawn as a picture and cannot be searched; in the SVG it can.

@@ -22,7 +22,8 @@ agents:
 | Route | What it does |
 |---|---|
 | `GET /notes`, `GET /notes?search=lawn` | the person's notes, the last changed first; or those with these words, the best first |
-| `POST /notes` | a new one: `title`, `text` |
+| `GET /notes?thread_id=t1` | those that belong to one chat |
+| `POST /notes` | a new one: `title`, `text`; `thread_id`, when it belongs to a chat |
 | `POST /threads/{id}/messages/{answer id}/note` | one of an answer, whole or a part (`text`), under its question or a `title` |
 | `GET/PATCH/DELETE /notes/{id}` | one; change `title` or `text`; delete |
 

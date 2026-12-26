@@ -57,6 +57,8 @@ class Incoming:
     """The `data` of a button."""
     under: str | None = None
     """The message that the button stands under."""
+    album: str | None = None
+    """What files sent together have in common, where the app delivers each by itself."""
 
 
 @runtime_checkable

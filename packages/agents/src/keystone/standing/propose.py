@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, create_model
+from pydantic.json_schema import SkipJsonSchema
 from text_to_num import alpha2digit
 
 from keystone.core.errors import KeystoneError
@@ -23,7 +24,15 @@ from keystone.core.standing import Schedule, StandingAgent, StandingError, Weekd
 from keystone.core.tooling import Runtime, messages_of, problems_said, with_meta, with_runtime
 from keystone.core.units import is_number
 from keystone.standing.recipes import recipe_of, team_tools
-from keystone.standing.triggers import BandTrigger, ListTrigger, OnceTrigger, ScheduleTrigger, Trigger, kept_trigger
+from keystone.standing.triggers import (
+    BandTrigger,
+    ListTrigger,
+    OnceTrigger,
+    ScheduleTrigger,
+    Trigger,
+    kept_trigger,
+    trigger_of,
+)
 from keystone.tools import PROPOSE_STANDING
 from keystone.tools.period import day_of
 from keystone.verify.numbers import written_numbers
@@ -58,8 +67,25 @@ class Proposal(BaseModel):
     below: float | str | None = None
     tell: Literal["changes", "always"] = Field(default="changes", description=(
         "always: only when the person wants to hear each time, even when nothing moved"))
+    asks: bool = Field(default=False, description=(
+        "true: only when the person says that it may ask them, or wait for their approval, while it works"))
+    agent: str | None = Field(default=None, description=(
+        "who does it, by name, where you were told that you can't work by yourself; else leave it out"))
     channel: str | None = Field(default=None, description=(
         "the name of the person's channel it reports into, only when they named one"))
+    depth: SkipJsonSchema[str | None] = None
+
+
+class Following(Proposal):
+    """With a feed, something can be followed all the time."""
+
+    when: Literal["schedule", "once", "line", "new_rows", "updates"] = Field(description=(  # type: ignore[assignment]
+        "schedule: at set times; once: one time, a reminder; line: when a held figure goes above or below a line; "
+        "new_rows: when a held list has new entries; updates: at any news of something, when they want to be kept "
+        "up to date on it and name no time and no figure"))
+    follow: list[str] = Field(default_factory=list, description=(
+        "updates: the names of what is followed, one or several, as the person's data has them"))
+    feed: str | None = Field(default=None, description="updates: which feed, only where you were told of several")
 
 
 def _times(given: list[str]) -> list[str]:
@@ -87,13 +113,14 @@ def _schedule(asked: Proposal, timezone: str, otherwise: Schedule | None = None)
 def moment_of(words: str, times: list[str], now: datetime, calendar: Calendar) -> datetime:
     """The moment that words name, counted from `now` in its own zone. A weekday is the next one to come."""
     if m := re.fullmatch(r"in (?:an?|(\d+)) (minute|hour)s?", alpha2digit(" ".join(words.lower().split()), "en")):
-        return now + timedelta(**{f"{m.group(2)}s": int(m.group(1) or 1)})
+        later = now.astimezone(UTC) + timedelta(**{f"{m.group(2)}s": int(m.group(1) or 1)})  # clocks may change by then
+        return later.astimezone(now.tzinfo)
     day = day_of(words, now.date(), calendar)
     hour, minute = map(int, _times(times)[0].split(":"))
     return datetime(day.year, day.month, day.day, hour, minute, tzinfo=now.tzinfo)
 
 
-class _Proposing:
+class Proposing:
     """One call of the tool, being read."""
 
     def __init__(self, standing: Standing, ctx: RunContext, runtime: Any, asked: Proposal) -> None:
@@ -101,7 +128,7 @@ class _Proposing:
         self.calendar = calendar_of(ctx.pack)
         self.timezone = ctx.principal.timezone or self.calendar.timezone
         self.own = allowed_numbers(ctx, messages_of(runtime), (), None)
-        self.entry = str(ctx.service("entry"))
+        self.entry = asked.agent or str(ctx.service("entry"))
         self.warnings: list[str] = []
 
     def goal(self) -> str:
@@ -116,6 +143,8 @@ class _Proposing:
 
     def trigger(self) -> Trigger:
         asked = self.asked
+        if isinstance(asked, Following) and asked.when == "updates":
+            return trigger_of({"kind": "updates", "names": asked.follow, "feed": asked.feed}, self.standing.kinds)
         if asked.when == "schedule":
             return ScheduleTrigger(schedule=_schedule(asked, self.timezone))
         if asked.when == "once":
@@ -142,8 +171,13 @@ class _Proposing:
         if (asked.above is None) == (asked.below is None):
             raise StandingError("give the line in `above` or in `below`, one of them")
         line = self._line(asked.above if asked.above is not None else asked.below)
-        return BandTrigger(figure=recipe, unit=found.unit, **{"above" if asked.above is not None else "below": line},
-                           **self._look())
+        up = asked.above is not None
+        crosses = {"above": line if up else None, "below": None if up else line}
+        look = self._look()
+        own = (kind.for_line(recipe, unit=found.unit, every=look.get("look"), **crosses)
+               for kind in self.standing.kinds.values())
+        return next((t for t in own if t is not None), None) or BandTrigger(
+            figure=recipe, unit=found.unit, **crosses, **look)
 
     def _look(self) -> dict[str, Any]:
         return {"look": _schedule(self.asked, self.timezone)} if self.asked.every else {}
@@ -180,37 +214,43 @@ async def _place(channels: Places | None, person: Principal, name: str | None) -
 
 
 def propose_tool(standing: Standing) -> BaseTool:
+    form: type[Proposal] = Following if standing.feeds else Proposal
+    if steps := standing.keystone.builder.depths:
+        form = create_model("Deep", __base__=form, depth=(str | None, Field(default=None, description=(
+            f"how deep it works each time, one of: {', '.join(steps)}. Only when the person asks for more or less"))))
+
     async def propose_standing_agent(runtime: Runtime, **fields: Any) -> tuple[str, dict[str, Any]]:
         ctx = current(runtime)
-        asked = Proposal.model_validate({k: v for k, v in fields.items() if v is not None})
-        work = _Proposing(standing, ctx, runtime, asked)
+        asked = form.model_validate({k: v for k, v in fields.items() if v is not None})
+        work = Proposing(standing, ctx, runtime, asked)
         channels: Places | None = standing.keystone.services.get("channels")
         try:
             goal, trigger = work.goal(), work.trigger()
             place = await _place(channels, ctx.principal, asked.channel)
             made = await standing.propose(ctx.principal, {
                 "name": asked.name, "goal": goal, "entry": work.entry, "trigger": kept_trigger(trigger),
-                "tell": asked.tell}, asked_in=ctx.thread_id, warnings=work.warnings)
+                "tell": asked.tell, "asks": asked.asks, "depth": asked.depth}, asked_in=ctx.thread_id,
+                warnings=work.warnings)
             if channels is not None and place is not None:
                 await channels.put(ctx.principal, thread_key(ctx.principal, made.chat), place)
         except KeystoneError as exc:
             return refused(f"Not proposed: {exc.advice}")
-        return proposed(ctx, made, trigger, PROPOSE_STANDING, [asked.watch] if asked.watch else [])
+        return proposed(ctx, made, standing.words(made), PROPOSE_STANDING, [asked.watch] if asked.watch else [])
 
     tool = StructuredTool.from_function(
-        coroutine=propose_standing_agent, name=PROPOSE_STANDING, args_schema=with_runtime(Proposal),
+        coroutine=propose_standing_agent, name=PROPOSE_STANDING, args_schema=with_runtime(form),
         response_format="content_and_artifact",
         description="Propose something that runs by itself later: a check at set times, a reminder, or a watch on a "
                     "figure or list you hold. Use it when the person asks to be told, reminded or kept up to date. To "
-                    "watch a figure or list, read it first. The person confirms it; you can't.")
-    return with_meta(tool, kind="keystone", holds=True, needs_person=True)
+                    "watch a figure or list, read it first. The person confirms it; you can't."
+                    + (f" What can be followed with `updates`: {', '.join(standing.feeds)}." if standing.feeds else ""))
+    return with_meta(tool, kind="keystone", holds=True, needs_person=True, does="arranges")
 
 
-def proposed(ctx: RunContext, made: StandingAgent, trigger: Trigger, tool: str, derived_from: Sequence[str] = ()
+def proposed(ctx: RunContext, made: StandingAgent, runs: str, tool: str, derived_from: Sequence[str] = ()
              ) -> tuple[str, dict[str, Any]]:
     """A proposal as it is held, told to the person's app and shown to the agent that made it with `tool`."""
-    runs = trigger.words(ctx.display)
-    result = hold(ctx, {"title": made.name, "kind": made.kind, "runs": runs, "told": _told(made.tell)},
+    result = hold(ctx, {"title": made.name, "kind": made.kind, "runs": runs, "told": told_when(made.tell)},
                   kind="standing", source=tool, args={"standing": made.id, "run": ctx.run_id}, lists={},
                   derived_from=derived_from)
     ctx.emit("standing.proposed", standing={"id": made.id, "title": made.name, "kind": made.kind,
@@ -220,5 +260,5 @@ def proposed(ctx: RunContext, made: StandingAgent, trigger: Trigger, tool: str, 
         "would do and when, and that it waits for them to confirm. Don't say that it is set up.", *made.warnings]))
 
 
-def _told(tell: str) -> str:
+def told_when(tell: str) -> str:
     return "each time" if tell == "always" else "when something moved"

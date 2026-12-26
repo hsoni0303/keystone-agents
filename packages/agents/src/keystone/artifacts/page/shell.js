@@ -15,6 +15,9 @@ function show(data, sources) {
   }));
 }
 
+// A page that shows this one has its title beside it already.
+document.documentElement.classList.toggle("framed", parent !== self);
+document.querySelector("h1").hidden = parent !== self;
 show(held.data, held.sources);
 // Newer data comes from the page that shows this one, and from nobody else: not from the app either.
 addEventListener("message", ({source, data}) => {

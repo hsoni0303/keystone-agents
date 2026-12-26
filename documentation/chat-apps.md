@@ -30,7 +30,7 @@ storage: {url: env:KEYSTONE_DATABASE_URL}     # without a database the links are
 |---|---|
 | writes | it is a question in their current chat |
 | writes while the agent works | the agent takes it into account. If it came too late, it is the next question |
-| sends a file | it is attached to the chat, if the agent reads files |
+| sends a file | it is attached to the chat, if the agent reads files. Several sent together are one question |
 | sends a voice message | it writes back what it heard, answers in text, and reads the opening aloud, if `voice:` is set ([guide](voice.md)) |
 | is asked something | the options are buttons; words of their own work too |
 | has to approve an action | see below |
@@ -42,7 +42,7 @@ It answers in **private chats only**. Added to a group, it says so and leaves: t
 
 ## Approvals
 
-The bot shows the action with all its details and two buttons. **Only the button approves.** Writing "yes" does not: whatever they write refuses the action and tells the agent why. A button approves the one action it was shown under, once, and only for the person it was shown to.
+The bot shows the action with all its details and two buttons. **Only the button approves.** Writing "yes" does not: whatever they write refuses the action and tells the agent why. A button approves the one action it was shown under, once, and only for the person it was shown to. It still does after `/new`, in the chat it belongs to.
 
 If approving should need more than an unlocked phone, set `chat_apps.approvals: false`. The bot then says that something waits, and they decide where they are signed in.
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import re
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,8 +26,9 @@ from keystone.core.state import MEANINGS, add_own_words
 from keystone.core.tooling import with_meta
 from keystone.core.turns import Turns
 from keystone.memory.config import MemoryConfig
-from keystone.memory.kind import Answered, Change, Item, MemoryKind
+from keystone.memory.kind import Answered, Change, Item, MemoryKind, MemoryRefused
 from keystone.memory.meanings import Meanings
+from keystone.memory.notebook import Notebook
 from keystone.memory.past_chats import PastChats
 from keystone.memory.profile import Profile
 from keystone.memory.shelf import Shelf, owners, places
@@ -109,6 +111,8 @@ class Memory:
         for name, kind in ours.items():
             if getattr(config, name).enabled:
                 self.add(name, kind)
+        if config.notebook is not None and config.notebook.enabled:
+            self.add("notebook", Notebook(config.notebook))
         for name, impl in config.kinds.items():
             made = build_impl(impl)
             if not isinstance(made, MemoryKind):
@@ -127,6 +131,13 @@ class Memory:
         if name not in self.kinds:
             raise NotFoundError(f"there is no kind of memory '{name}'", fix=f"there are: {', '.join(self.kinds)}")
         return self.kinds[name]
+
+    def allows(self, text: str) -> None:
+        """Refused when it holds what the project never remembers. A kind of your own asks this too."""
+        for name, pattern in self.config.never.items():
+            if re.search(pattern, text, re.IGNORECASE):
+                raise MemoryRefused(f"{name} is never remembered here", fix=(
+                    "leave it out, and don't put it in other words"))
 
     @staticmethod
     def knows(person: Principal) -> bool:
@@ -199,8 +210,9 @@ class Memory:
         def provide(ctx: RunContext, question: str, state: dict[str, Any]) -> str | None:
             found: Remembered | None = ctx.service(REMEMBERED)
             everywhere, here = (found.loaded, found.here) if found else ({}, {})
-            said = [self.kinds[n].say(everywhere[n], question) for n in names if n in everywhere]
-            if own := [text for n in names if n in here and (text := self.kinds[n].say(here[n], question))]:
+            said = [self.kinds[n].say_in(ctx, everywhere[n], question) for n in names
+                    if n in everywhere and not (here and self.kinds[n].apart)]
+            if own := [text for n in names if n in here and (text := self.kinds[n].say_in(ctx, here[n], question))]:
                 said += [HERE_ALONE, *own]
             said.append(NOT_KEPT if ctx.services.get(KEPT) is False else None)
             return "\n\n".join(s for s in said if s) or None
@@ -208,7 +220,8 @@ class Memory:
         return provide
 
     def tools(self, names: Sequence[str], *, can_ask: bool) -> list[BaseTool]:
-        return [with_meta(t, kind="keystone", needs_person=True)
+        return [with_meta(t, kind="keystone", needs_person=not self.kind(n).alone, lasting=True,
+                          does="remembers")
                 for n in names for t in self.kind(n).tools(can_ask=can_ask)]
 
     async def may_learn(self, ctx: RunContext) -> bool:
@@ -277,6 +290,10 @@ class Memory:
 
     async def drop(self, person: Principal, kind: str, id: str) -> None:
         await self.kind(kind).drop(self.shelf(person, kind), id)
+
+    async def take_back(self, person: Principal, kind: str, id: str) -> Item | None:
+        """Undo what was just kept: what it took the place of, where it did, else None."""
+        return await self.kind(kind).take_back(self.shelf(person, kind), id)
 
     async def propose(self, person: Principal, kind: str, words: str) -> Change:
         return await self.kind(kind).propose(self.shelf(person, kind), words, person)

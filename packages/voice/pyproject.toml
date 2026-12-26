@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "keystone-voice"
+version = "0.1.0"
+description = "Hears what people say, reads answers aloud as a person would say them, and holds live calls that can be interrupted."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.12"
+authors = [{ name = "Hemant Soni" }]
+keywords = ["voice", "speech-to-text", "text-to-speech", "agents", "llm"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+dependencies = [
+    "keystone-core>=0.1,<0.2",
+    "pydantic>=2.11",
+    "httpx>=0.28",
+    "langchain>=1.6,<2",
+    "langchain-core>=1.9.4,<2",
+    "babel>=2.14",
+    "markdown-it-py>=3",
+    "num2words>=0.5.14",
+    "rapidfuzz>=3.10",
+]
+
+[project.urls]
+Homepage = "https://github.com/hsoni0303/keystone-agents"
+Issues = "https://github.com/hsoni0303/keystone-agents/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/keystone"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/keystone", "README.md", "LICENSE", "NOTICE"]

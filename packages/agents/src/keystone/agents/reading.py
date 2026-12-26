@@ -15,8 +15,9 @@ from pydantic import BaseModel, Field
 
 from keystone.agents.evidence import Due, Found, Ledger, evidence_of, same_text
 from keystone.agents.sources import stands_in
+from keystone.agents.watched import Watched
 from keystone.context.ranking import BM25, ranked, words
-from keystone.core.addresses import count_page
+from keystone.core.addresses import count_page, on_site
 from keystone.core.errors import KeystoneError
 from keystone.core.fencing import fence
 from keystone.core.holding import hold
@@ -36,6 +37,9 @@ FIRST_ROUND = 2 / 3
 """The share of the pages that the first round may open: what it leaves open needs some too."""
 ROOM = 12_000
 """Characters of sources a model reads in one call."""
+ONLY_SHOWN = "only the lines a search service showed of it"
+"""What stands beside a page nobody could open."""
+UNREAD = "{count} sources were found, but the model that reads them failed: whether they say it is not known"
 TASK = """You read sources for a piece of research and note what they say on its questions.
 
 - One note for each thing a source says that helps with a question. It names the question and the passage, copies the
@@ -85,14 +89,17 @@ class Reading:
     knowledge: Knowledge | None = None
     collections: Sequence[str] = ()
     web: bool = True
+    watched: bool = False
     _opened: set[str] = field(default_factory=set)
     _seen: dict[str, str] = field(default_factory=dict)
     """Every text read so far, by its address or place."""
 
-    async def find(self, due: Sequence[Due]) -> Found:
-        found = Found()
+    async def find(self, due: Sequence[Due], found: Found) -> None:
+        """What is found goes into `found` piece by piece: it stays when the rest is stopped."""
         texts = [*(await self._web(due, found) if self.web else []), *await self._documents(due, found)]
-        for notes, said in await asyncio.gather(*(self._note(group, due) for group in _groups(texts))):
+
+        async def noted(group: Sequence[Text]) -> None:
+            notes, said = await self._note(group, due, found)
             for note in said:
                 text = notes[note.passage]
                 one = evidence_of(note.question, f"{note.says.strip()} {{{text.ref}}}", self.ctx,
@@ -101,14 +108,16 @@ class Reading:
                     found.evidence.append(one)
                 else:
                     found.doubted += 1
-        return found
+
+        await asyncio.gather(*map(noted, _groups(texts)))
 
     async def _web(self, due: Sequence[Due], found: Found) -> list[Text]:
         search: WebSearch | None = self.ctx.service("web_search")
         if search is None:
             found.missing += [(one.question, "no web search is set up") for one in due]
             return []
-        reader: PageReader = self.ctx.service("page_reader") or PageReader()
+        plain: PageReader = self.ctx.service("page_reader") or PageReader()
+        reader = Watched(self.ctx, plain) if self.watched else plain
         few, unread = asyncio.Semaphore(AT_ONCE), list[str]()
 
         async def look(one: Due, query: str) -> list[SearchHit]:
@@ -126,13 +135,17 @@ class Reading:
                     page = await reader.read(hit.url)
                 except KeystoneError as exc:
                     unread.append(exc.message)
-                    return []
+                    shown = self._shown(hit, reader)
+                    self.ctx.emit("research.not_read", url=hit.url, title=hit.title, why=exc.message,
+                                  shown=bool(shown))
+                    return shown
             known = {"url": page.url, "title": page.title or hit.title, "published": page.published or hit.published}
             # the address is not among the arguments: it was found, and not made up by the model (`GivenAddresses`)
             result = hold(self.ctx, {**{k: v for k, v in known.items() if v}, "passages": page.held()}, kind="web",
                           source=NAME, args={"title": self.title}, lists={}, caveats=page.notes,
                           fresh_at=dt.datetime.now(dt.UTC))
             self.ctx.emit("results.held", result_id=result.id, kind=result.kind, source=NAME)
+            self.ctx.emit("research.read", url=page.url, title=known["title"], result_id=result.id)
             about = [str(v) for v in known.values() if v]
             return self._new([
                 Text(f"{result.id}.passages[{i}]", one, ", ".join(about)) if isinstance(one, str) else
@@ -147,9 +160,19 @@ class Reading:
         read_now = [t for texts in await asyncio.gather(*map(read, chosen)) for t in texts]
         if unread:
             log.info("%d of %d pages were not read: %s", len(unread), len(chosen), "; ".join(sorted(set(unread))))
-            if len(unread) == len(chosen):
+            if len(unread) == len(chosen) and not read_now:
                 found.missing += [(one.question, f"no page could be read: {unread[0]}") for one in due]
         return _nearest(read_now, due, len(chosen))
+
+    def _shown(self, hit: SearchHit, reader: PageReader | Watched) -> list[Text]:
+        """Of a page that can't be read, the lines the search service showed: a source, but of no more than those."""
+        if not hit.snippet or on_site(hit.url, reader.config.blocked_sites):
+            return []
+        known = {k: v for k, v in hit.model_dump().items() if v} | {"read": ONLY_SHOWN}
+        result = hold(self.ctx, known, kind="web", source=NAME, args={"title": self.title}, lists={},
+                      fresh_at=dt.datetime.now(dt.UTC))
+        self.ctx.emit("results.held", result_id=result.id, kind=result.kind, source=NAME)
+        return self._new([Text(f"{result.id}.snippet", hit.snippet, f"{hit.url}, {hit.title}, {ONLY_SHOWN}")], hit.url)
 
     async def _documents(self, due: Sequence[Due], found: Found) -> list[Text]:
         texts: list[Text] = []
@@ -186,7 +209,8 @@ class Reading:
                 others.append(address)
         return new
 
-    async def _note(self, texts: Sequence[Text], due: Sequence[Due]) -> tuple[dict[int, Text], list[Note]]:
+    async def _note(self, texts: Sequence[Text], due: Sequence[Due], found: Found
+                    ) -> tuple[dict[int, Text], list[Note]]:
         numbered = dict(enumerate(texts, 1))
         lines, source = [], None
         for number, text in numbered.items():
@@ -201,6 +225,7 @@ class Reading:
             got = await reply(self.models, self.model, TASK, said, Notes, person=self.ctx.principal.user_id)
         except Exception:
             log.warning("sources of a research could not be read", exc_info=True)
+            found.missing += [(one.question, UNREAD.format(count=len({t.source for t in texts}))) for one in due]
             return numbered, []
         ids = {one.question for one in due}
         return numbered, [n for n in got.notes if n.passage in numbered and n.question in ids]

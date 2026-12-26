@@ -38,6 +38,12 @@ class Room:
         return self.file.write(data)
 
 
+def kept(one):
+    """Whether something goes into the pack: no device, and nothing that may not be read."""
+    readable = one.issym() or os.access(one.name, os.R_OK | (os.X_OK if one.isdir() else 0))
+    return one if readable and not one.isdev() else None
+
+
 def save(most, before):
     now = seen(".")
     if now == before:
@@ -46,7 +52,7 @@ def save(most, before):
     try:
         with tarfile.open(fileobj=room, mode="w|gz", compresslevel=1) as pack:
             for name in sorted(os.listdir(".")):
-                pack.add(name, filter=lambda one: None if one.isdev() else one)
+                pack.add(name, filter=kept)
     except (OverflowError, OSError):
         PACKED.unlink()
         return f"large {now}"

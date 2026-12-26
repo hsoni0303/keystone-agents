@@ -48,6 +48,7 @@ class Binders:
         keystone.services["binders"] = self
         keystone.on_forget.append(self._chat_deleted)
         keystone.on_run.append(self._note)
+        self._place = keystone.memory.place_of
         if self.config.memory == "own":
             keystone.memory.place_of = self._remembered_in
         keystone.builder.notes.append(_told)
@@ -64,11 +65,13 @@ class Binders:
         return await (await self.store()).all(person.hashed_id())
 
     async def add(self, person: Principal, name: str, about: str = "", instructions: str = "") -> Binder:
+        """A new binder, or the one of that name, as it is."""
         made = Binder(id=new_id(), owner=person.hashed_id(),
                       **self._checked(name=name, about=about, instructions=instructions))
-        if not await (await self.store()).keep(made, most=self.config.most):
+        kept = await (await self.store()).named(made, most=self.config.most)
+        if kept is None:
             raise BinderError(f"there are {self.config.most} binders already", fix="delete one first")
-        return made
+        return kept
 
     async def get(self, person: Principal, id: str) -> Binder:
         return existing(await (await self.store()).get(person.hashed_id(), id), f"binder '{id}'")
@@ -124,7 +127,7 @@ class Binders:
 
     async def _remembered_in(self, ctx: RunContext) -> str:
         binder = await self._in(ctx)
-        return binder.id if binder is not None else ""
+        return binder.id if binder is not None else await self._place(ctx)
 
     async def _note(self, ctx: RunContext) -> None:
         """The run reads the binder's files, and may use what the person wrote in it as their own words."""
@@ -132,8 +135,8 @@ class Binders:
         if binder is None:
             return
         add_own_words(ctx, binder.instructions, binder.about)
-        ctx.services[SHELVES] = [FileShelf(self.files, thread_key(ctx.principal, binder.id),
-                                           f"in the binder “{binder.name}”, for all its chats")]
+        ctx.services[SHELVES] = [*(ctx.service(SHELVES) or []), FileShelf(
+            self.files, thread_key(ctx.principal, binder.id), f"in the binder “{binder.name}”, for all its chats")]
 
     async def _chat_deleted(self, thread: str) -> None:
         await (await self.store()).put(thread, None)

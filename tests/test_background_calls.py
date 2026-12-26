@@ -69,14 +69,16 @@ async def test_pieces_begun_again_after_a_crash_get_their_own_results() -> None:
     team = Team(member)
 
     async def tools(state: ToolState, runtime: Runtime[RunContext]) -> ToolState:
-        return {"out": (await Work(runtime.context, team, LEAD, ASKED).run())[0]}
+        return {"out": (await Work(runtime.context, team, LEAD, ASKED, 100).run())[0]}
 
     graph = StateGraph(ToolState, context_schema=RunContext).add_node("tools", tools).add_edge(START, "tools") \
         .compile(checkpointer=InMemorySaver())
     config, before = {"configurable": {"thread_id": "t"}}, fresh()
     hold(before, {"rows": [{"letter": str(n)} for n in range(1, 5)]})
     dying = asyncio.create_task(graph.ainvoke({"out": ""}, config, context=before, durability="sync"))
-    await first_two.wait()
+    waiting = asyncio.create_task(first_two.wait())
+    await asyncio.wait({dying, waiting}, return_when=asyncio.FIRST_COMPLETED)
+    assert waiting.done(), dying.exception()
     await asyncio.sleep(0.2)
     kept, notes, crashed = before.store.dump(), notes_of(before), True  # the process is gone; its checkpoints stay
 

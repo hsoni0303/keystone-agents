@@ -66,9 +66,13 @@ class LastingOwned[T: Owned]:
         """Keep a new one; False when its person has `most` already."""
         async with self.storage.connection() as conn, conn.transaction():
             await one_at_a_time(conn, self.table, record.owner)
-            if await counted(conn, f"{self.table} WHERE owner = %s", (record.owner,)) >= most:
-                return False
-            await self._add(conn, record)
+            return await self._kept(conn, record, most)
+
+    async def _kept(self, conn: Any, record: T, most: int) -> bool:
+        """The same, while nobody else adds one for this person."""
+        if await counted(conn, f"{self.table} WHERE owner = %s", (record.owner,)) >= most:
+            return False
+        await self._add(conn, record)
         return True
 
     async def delete(self, owner: str, id: str) -> T | None:

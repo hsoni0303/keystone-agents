@@ -27,6 +27,7 @@ CURRENCY_SIGNS: dict[str, tuple[str, ...]] = {
 them, and else the first (`Currency.meant_by`)."""
 CURRENCY_NAMES: dict[str, tuple[str, ...]] = {
     "dollar": CURRENCY_SIGNS["$"], "euro": ("EUR",), "pound": ("GBP", "EGP"), "rupee": ("INR", "PKR", "LKR"),
+    "Rs": ("INR", "PKR", "LKR"),
     "yen": ("JPY",), "yuan": ("CNY",)}
 
 
@@ -137,3 +138,24 @@ def given_unit(unit: str | None, used: Iterable[str | None]) -> str | None:
         return f"money:{codes.pop()}" if len(codes) == 1 else unit
     raise KeystoneError(f"this is worked out from money in {' and '.join(sorted(codes))}, so it isn't in {code}",
                         fix=f"leave `unit` out; to convert, first hold the rate with the unit {code}, then multiply")
+
+
+_MEASURES: dict[str, tuple[str, float]] = {
+    **dict.fromkeys(("w", "watt", "watts"), ("W", 1.0)),
+    **dict.fromkeys(("kw", "kilowatt", "kilowatts"), ("W", 1000.0)),
+    "wh": ("Wh", 1.0), "kwh": ("Wh", 1e3), "mwh": ("Wh", 1e6),
+    **dict.fromkeys(("g", "gram", "grams"), ("g", 1.0)),
+    **dict.fromkeys(("kg", "kilo", "kilos", "kilogram", "kilograms"), ("g", 1000.0)),
+    **dict.fromkeys(("t", "tonne", "tonnes"), ("g", 1000000.0)),
+    **dict.fromkeys(("m", "metre", "metres", "meter", "meters"), ("m", 1.0)), "cm": ("m", 0.01), "mm": ("m", 0.001),
+    **dict.fromkeys(("km", "kilometre", "kilometres", "kilometer", "kilometers"), ("m", 1000.0)),
+    **dict.fromkeys(("l", "litre", "litres", "liter", "liters"), ("l", 1.0)), "ml": ("l", 0.001),
+    **dict.fromkeys(("min", "mins", "minute", "minutes"), ("min", 1.0)),
+    **dict.fromkeys(("h", "hr", "hrs", "hour", "hours"), ("min", 60.0)),
+}
+
+
+def measure(word: str | None) -> tuple[str, float] | None:
+    """What a unit of measure measures and how many of the plain one it is: "kW" is 1,000 W. None for any other word."""
+    kind, detail = split(word)
+    return _MEASURES.get((detail or kind).lower())

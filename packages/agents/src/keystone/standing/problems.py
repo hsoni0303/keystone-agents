@@ -35,6 +35,10 @@ def standing_problems(keystone: Keystone, config: StandingConfig | None = None) 
                                          "be sure they only read, or leave the agent out", severity="warning"))
     for kind, path in config.triggers.items():
         found += _trigger_problems(kind, path)
+    for name, feed in config.feeds.items():
+        found += _import_problems(f"feeds.{name}", feed.impl)
+    for name, need in config.needs.items():
+        found += _import_problems(f"needs.{name}", need.impl)
     if config.notify is not None:
         found += _import_problems("notify", config.notify.impl)
     return found + _tool_problems(keystone, config)

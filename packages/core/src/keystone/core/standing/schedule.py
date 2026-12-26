@@ -5,7 +5,7 @@ as much later as the clock was moved, and one that comes twice happens the first
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from datetime import UTC, date, datetime, time, timedelta
 from functools import cached_property
 from typing import Any, Literal
@@ -84,17 +84,23 @@ class Schedule(BaseModel):
     def _zone(self) -> ZoneInfo:
         return zone(self.timezone)
 
-    def next(self, after: datetime, weekend: Collection[Weekday] = WEEKEND) -> datetime:
-        """The first moment later than `after`; a workday is none of the `weekend`."""
+    def next(self, after: datetime, weekend: Collection[Weekday] = WEEKEND,
+             closed: Callable[[date], bool] = lambda _: False) -> datetime:
+        """The first moment later than `after`; a workday is none of the `weekend` and not `closed`."""
         if self.minutes is not None:
             step = self.minutes * 60
             return datetime.fromtimestamp((int(after.timestamp()) // step + 1) * step, UTC)
-        return next(moment for moment in self._moments(after.astimezone(self._zone).date(), weekend)
-                    if moment > after)
+        found = next((moment for moment in self._moments(after.astimezone(self._zone).date(), weekend, closed)
+                      if moment > after), None)
+        if found is None:
+            raise KeystoneError(f"every day of the next {LOOK_AHEAD_DAYS} is closed",
+                                fix="look at `closed` in calendar.yaml")
+        return found
 
-    def _moments(self, first: date, weekend: Collection[Weekday]) -> Iterator[datetime]:
+    def _moments(self, first: date, weekend: Collection[Weekday], closed: Callable[[date], bool]
+                 ) -> Iterator[datetime]:
         for day in (first + timedelta(days=n) for n in range(LOOK_AHEAD_DAYS)):
-            if self._has(day, weekend):
+            if self._has(day, weekend) and not (self.every == "workday" and closed(day)):
                 yield from sorted(datetime.combine(day, t, self._zone).astimezone(UTC) for t in self.at)
 
     def _has(self, day: date, weekend: Collection[Weekday]) -> bool:

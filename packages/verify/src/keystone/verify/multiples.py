@@ -20,7 +20,7 @@ MULTIPLES = re.compile(
     r"|(?<!\ba )(?<!\bthe )(?:double|triple)(?!-)"  # "a double bill"
     rf"|twice|(?P<times>\d+(?:\.\d+)?|{_COUNT})\s+times(?=\s+(?:as|the|that|those|what|this|last)\b|\s*\{{|\s{{2}})"
     rf"|(?P<fold>\d+(?:\.\d+)?|{_COUNT})[ -]?fold|(?P<x>\d+(?:\.\d+)?)\s?[x×](?!\s?\d)"
-    r"|(?P<top>\d{1,2})/(?P<under>[1-9]\d?)(?=\s+of\b)"
+    r"|(?P<top>\d{1,2})/(?P<under>[1-9]\d?)(?!/)(?=\s+(?:of\b|[a-z]{3,}s\b))"  # "9/10 customers"
     rf"|{'|'.join(_CHANGES)})(?!\w)", re.IGNORECASE)
 """References are blanked out where numbers are looked for, so "three times {p1.loans}" ends in two spaces or more. "The
 first half of the year" and "it rang three times" state no multiple."""

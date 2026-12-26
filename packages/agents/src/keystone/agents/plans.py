@@ -289,6 +289,9 @@ async def _manage(order: Order, ctx: RunContext, book: Ledger, team: Team, paren
     if order.action == "cancel" and order.step_id in book.tasks:
         book.tasks[order.step_id].cancel()
         return f"Step {order.step_id} cancelled."
+    state = book.status.get(order.step_id or "")
+    if order.action in ("redirect", "answer") and full and state in FINISHED:
+        return f"Step {order.step_id} has ended ({state}), so nobody would read it: add a step, or remake the plan."
     if order.action in ("redirect", "answer") and full and order.text:
         ctx.mailbox.post(full, order.text)
         if order.action == "answer":

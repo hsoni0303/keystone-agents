@@ -47,7 +47,7 @@ curl localhost:8080/ready
 - Your project is mounted read-only and names the database: `storage: {url: env:KEYSTONE_DATABASE_URL}`. Pass the other variables it reads under `environment:`.
 - The server runs as a user without rights, can write only to `var/` and `/tmp`, and listens on this machine only.
 - `--build-arg EXTRAS=all` installs every optional part. Without it: server, storage, MCP, A2A, monitoring, files and web pages.
-- **Data tasks and an agent's computer** start containers of their own. A server inside a container can't, and giving it Docker's socket would give it the whole machine. Name a machine that can under `sandbox.places` ([sandboxes](sandboxes.md)), or run keystone outside of a container.
+- **Data tasks and an agent's computer** start containers of their own. A server inside a container can't, and giving it Docker's socket would give it the whole machine. For computers, start containers that [stand ready](computer.md#containers-that-stand-ready). Name a machine that can under `sandbox.places` ([sandboxes](sandboxes.md)), or run keystone outside of a container.
 - **No image is published yet**; you build it from a copy of the repository.
 
 ## Restarts and new versions

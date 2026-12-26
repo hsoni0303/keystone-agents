@@ -11,14 +11,14 @@ import re
 import statistics
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from keystone.core.display import MINUTES_A_DAY, as_moment
+from keystone.core.display import MINUTES_A_DAY, as_moment, rounded
 from keystone.core.errors import KeystoneError
 from keystone.core.units import addable, comparable, is_number, kind_of, result_unit, split
 
-MAX_POWER = 100
+MAX_POWER, MAX_BITS = 100, 1024
 MAX_LENGTH = 2000
 """A model writes these: neither a huge power nor an endless formula may keep the process busy."""
 MINUTES, HOURS = "quantity:min", "quantity:h"
@@ -34,6 +34,8 @@ class Quantity:
     unit: str | None = None
     hundreds: int = 0
     """How often a typed 100 has multiplied it, less how often one has divided it: 100 * a / b is a percent."""
+    hundredfold: str | None = None
+    """An amount times a percent: the unit it is in once a typed 100 has divided it."""
 
 
 class ExpressionError(KeystoneError):
@@ -82,6 +84,8 @@ def _hours_between(first: Quantity, second: Quantity) -> Quantity:
     """A moment without a time zone is one in the zone of the other."""
     a, b = _moment(first), _moment(second)
     a, b = a.replace(tzinfo=a.tzinfo or b.tzinfo), b.replace(tzinfo=b.tzinfo or a.tzinfo)
+    if a.tzinfo is not None:  # within one time zone the difference would be the clock's, also when that changes
+        a, b = a.astimezone(UTC), b.astimezone(UTC)
     return Quantity((b - a).total_seconds() / 3600, HOURS)
 
 
@@ -167,7 +171,8 @@ class TypedNumberError(ExpressionError):
 
 FUNCTIONS: dict[str, Callable[..., Quantity]] = {
     "abs": lambda q: Quantity(abs(q.value), q.unit),
-    "round": lambda q, n=Quantity(0): Quantity(round(q.value, int(n.value)), q.unit),
+    "round": lambda q, n=Quantity(0): Quantity(
+        float(rounded(q.value, int(n.value))) if n.value >= 0 else round(q.value, int(n.value)), q.unit),
     "sqrt": lambda q: Quantity(math.sqrt(q.value), None),
     "min": _stat(min), "max": _stat(max), "sum": _sum, "avg": _stat(statistics.fmean),
     "mean": _stat(statistics.fmean), "median": _stat(statistics.median),
@@ -320,7 +325,8 @@ class Evaluator:
 
     def _apply(self, op: ast.operator, left: Quantity, right: Quantity, hundreds: int) -> Quantity:
         symbol, fn = _BINARY[type(op)]
-        if symbol == "**" and abs(right.value) > MAX_POWER:
+        if symbol == "**" and (abs(right.value) > MAX_POWER
+                               or abs(right.value) * math.log2(abs(left.value) + 1) > MAX_BITS):
             raise ExpressionError("the power is too large")
         value = fn(left.value, right.value)
         if isinstance(value, complex) or (is_number(value) and not math.isfinite(value)):
@@ -346,6 +352,14 @@ def _is_hundred(node: ast.AST) -> bool:
 
 def _scaled(value: Any, left: Quantity, right: Quantity, symbol: str, hundreds: int) -> Quantity:
     """What a product or a quotient is in. A share times a typed 100 is a percent, wherever the 100 stands."""
+    if left.hundredfold and symbol == "/" and hundreds == -1:
+        return Quantity(value, left.hundredfold)
+    if symbol == "*" and (rate := left if left.unit == "percent" else right).unit == "percent":
+        amount = right if rate is left else left
+        if amount.hundreds == -1:
+            return Quantity(value, amount.unit)
+        if amount.unit and amount.unit != "percent" and not hundreds:
+            return Quantity(value, None, hundredfold=amount.unit)
     if symbol == "*":
         of_share = hundreds and {left.unit, right.unit} == {"ratio", None}
         unit = "ratio" if of_share else result_unit(left.unit, right.unit, "*")

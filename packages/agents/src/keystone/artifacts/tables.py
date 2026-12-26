@@ -25,6 +25,7 @@ from keystone.verify.schemas import Figure, Name, Ref
 
 EXPORT, SOURCES, SUMMARY = phrase("Export"), phrase("Sources"), phrase("Summary")
 """A title for lists that were given none, and the names of the sheets code makes."""
+MOST_FIRST = 6
 
 
 @ARTIFACT_KINDS.register("export")
@@ -38,7 +39,7 @@ class Export(ArtifactKind):
         if not grids:
             raise ArtifactError("an export needs a held list", fix="name it in `sources`, e.g. q1.rows")
         for grid in grids:
-            if not grid.complete:
+            if not (grid.complete or grid.on_purpose):
                 raise ArtifactError(f"{{{grid.ref}}} holds {len(grid.rows):,} of {grid.total:,} rows, so a file of it "
                                     "would look whole and not be", fix="get the whole list first, then export that")
             if len(grid.rows) > material.max_rows:
@@ -46,9 +47,10 @@ class Export(ArtifactKind):
         title = material.title or material.say(EXPORT)
         book = Book(material)
         names = [book.table(title if len(grids) == 1 else (g.result.source or g.ref), g) for g in grids]
-        book.facts(material.say(SOURCES), title, material.source_rows(material.sources))
+        shown = [(material.say(NOTE), said, None) for said in material.firsts(material.sources)]
+        book.facts(material.say(SOURCES), title, [*material.source_rows(material.sources), *shown])
         files = [File(file_name(title, "xlsx"), book.finish())]
-        files += [File(file_name(title if len(grids) == 1 else f"{title} {n}", "csv"), csv_file(g, material.display))
+        files += [File(file_name(title, "csv", n if len(grids) > 1 else None), csv_file(g, material.display))
                   for n, g in enumerate(grids, 1)]
         return Made(title, files, {"lists": [_measured(n, g) for n, g in zip(names, grids, strict=True)]})
 
@@ -75,6 +77,9 @@ class WorkbookSpec(ArtifactSpec):
     caveats: list[str] = Field(default_factory=list, description="what a reader must know about the data")
 
     def problems(self, material: Material) -> Iterator[tuple[str, str]]:
+        if len(self.figures) + len(self.notes) > MOST_FIRST:
+            yield "figures", (f"the first sheet is read at a glance: {MOST_FIRST} lines at most, figures and notes "
+                              "together")
         for n, sheet in enumerate(self.sheets):
             at = f"sheets[{n}]"
             try:
@@ -112,10 +117,11 @@ class Workbook(ArtifactKind):
         summary: list[tuple[str, Any, str | None]] = [(label, f.value, f.unit) for label, f in found]
         summary += [("", material.text(line), None) for line in spec.notes]
         summary += [(material.say(NOTE), material.text(line), None) for line in spec.caveats]
+        grids = [_grid(sheet, material) for sheet in spec.sheets]
+        summary += dict.fromkeys((c.label, c.meaning, None) for grid in grids for c in grid.columns if c.meaning)
         book.facts(material.say(SUMMARY), title, [*summary, *material.source_rows(cited)])
         measured = []
-        for sheet in spec.sheets:
-            grid = _grid(sheet, material)
+        for sheet, grid in zip(spec.sheets, grids, strict=True):
             above = [material.text(sheet.note)] if sheet.note else []
             if len(grid.rows) < grid.total:
                 above.append(material.say(ROWS_SHOWN, some=len(grid.rows), all=grid.total))

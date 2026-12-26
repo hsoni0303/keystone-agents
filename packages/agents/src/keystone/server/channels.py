@@ -1,6 +1,6 @@
 """Channels over HTTP, for their person: `GET/POST /channels`, `GET/PATCH/DELETE /channels/{id}`, the chats in one
 (`GET /channels/{id}/threads`), where a chat stands (`PUT /threads/{id}/channel`), and what an agent opened from it
-(`GET /threads/{id}/opened`), each with how its work stands."""
+(`GET /threads/{id}/opened`) or from any (`GET /work`), each with how its work stands."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from keystone.server.capabilities import CHANNELS, requires
 from keystone.server.chats import Chats
 from keystone.server.errors import refuse_with
 from keystone.server.paging import Paged
+from keystone.server.work import ServedThreads
 from keystone.storage import Channel, Placed
 
 if TYPE_CHECKING:
@@ -49,7 +50,7 @@ def _shown(channel: Channel) -> dict[str, Any]:
 def channel_routes(app: FastAPI, keystone: Keystone, chats: Chats) -> None:
     """The routes; and this server is now where agents open chats. `Channels` made for the Keystone before are used."""
     channels: Channels = keystone.service("channels", Channels)
-    channels.start = chats.ask
+    channels.threads = ServedThreads(keystone, chats, app)
     refuse_with(app, 422, ChannelError)
 
     @app.get("/channels")
@@ -89,6 +90,13 @@ def channel_routes(app: FastAPI, keystone: Keystone, chats: Chats) -> None:
         await channels.put(person, chat.thread, body.channel)
         return {"thread_id": thread_id, "channel": body.channel}
 
+    @app.get("/work")
+    async def work(person: Person, page: Paged) -> dict[str, Any]:
+        """All that agents opened for the person, whichever chat it was asked in, the newest first."""
+        found, more = await page.of(partial((await channels.store()).chats, person.hashed_id(), by_agent=True),
+                                    lambda p: (p.created_at, p.thread))
+        return {"work": await _chats(chats, found), "next": more}
+
     @app.get("/threads/{thread_id}/opened")
     async def opened(thread_id: str, person: Person) -> list[dict[str, Any]]:
         """What agents opened from this chat, the newest first."""
@@ -104,6 +112,6 @@ async def _chats(chats: Chats, found: Sequence[Placed]) -> list[dict[str, Any]]:
     placed = [p for p in found if p.thread in there]
     summaries = await chats.summaries([there[p.thread] for p in placed])
     return [summary.model_dump(mode="json") | {
-        "channel": p.channel, "by_agent": p.by_agent,
+        "channel": p.channel, "by_agent": p.by_agent, "depth": p.depth,
         "asked_in": there[p.asked_in].id if p.asked_in in there else None}
         for p, summary in zip(placed, summaries, strict=True)]

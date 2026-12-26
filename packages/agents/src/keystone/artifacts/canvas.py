@@ -117,8 +117,15 @@ class Canvas(Sheet):
         super().__init__(chart, theme, font, width)
         self.chart, self.shown = chart, shown
 
-    def color(self, series: Series) -> str:
+    def color(self, series: Series, value: float = 0) -> str:
+        if self.chart.signed and value:
+            return self.theme.gain if value > 0 else self.theme.loss
         return REST if series.color is None else self.theme.palette[series.color % len(self.theme.palette)]
+
+    def figure(self, value: float, *, short: bool = False) -> str:
+        """What stands at a bar."""
+        said = self.shown(value, self.chart.unit, short=short)
+        return f"+{said}" if self.chart.signed and value > 0 else said
 
     def over_grid(self, x: float, y: float, text: str, anchor: str = "start") -> None:
         """A small text in the plot, on a patch of the surface so that no grid line runs through it."""

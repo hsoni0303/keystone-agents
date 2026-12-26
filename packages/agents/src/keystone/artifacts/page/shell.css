@@ -1,7 +1,11 @@
+:root { color-scheme: light dark; }
+[hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
-body { display: flex; flex-direction: column; font: 15px/1.5 system-ui, sans-serif; color: #0b0b0b; background: #fff; }
+body { display: flex; flex-direction: column; font: 15px/1.5 system-ui, sans-serif; color: light-dark(#0b0b0b, #f1f0ec);
+  background: light-dark(#fff, #1a1a19); }
 h1 { font-size: 1.25rem; margin: 0; padding: .8rem 1rem .2rem; }
 iframe { flex: 1; min-height: 12rem; width: 100%; border: 0; }
-footer { max-height: 30%; overflow: auto; border-top: 1px solid #e4e3df; padding: .5rem 1rem; font-size: .8rem;
-  color: #52514e; }
+footer { max-height: 30%; overflow: auto; border-top: 1px solid light-dark(#e4e3df, #3a3936); padding: .5rem 1rem; font-size: .8rem;
+  color: light-dark(#52514e, #b8b6af); }
+.framed footer { max-height: 3.4rem; padding: .3rem 1rem; }
 footer ul { list-style: none; margin: 0; padding: 0; }

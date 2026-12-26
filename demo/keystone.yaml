@@ -1,0 +1,109 @@
+# The office of a made-up city festival: one assistant with a team, and everything keystone offers around it. It is what
+# keystone-frontend shows. demo/README.md says how to start both.
+#   keystone check -p demo
+#   keystone serve -p demo
+version: 1
+default_model: main
+
+models:
+  main:
+    provider: openai
+    model: env:KEYSTONE_MODEL:-qwen3.8-flash-next
+    base_url: env:KEYSTONE_MODEL_BASE_URL:-http://localhost:8000/v1
+    api_key: env:KEYSTONE_MODEL_API_KEY:-none
+    temperature: 0.2
+    context_tokens: 131072
+    # Qwen on vLLM: with `low` it answers without thinking first. The helpers do; the lead, who weighs what they bring,
+    # does not. Leave this out for a model that has no such switch.
+    effort_params:
+      low: {extra_body: {chat_template_kwargs: {enable_thinking: false}}}
+
+storage: {url: "env:KEYSTONE_DATABASE_URL:-"}      # without it, a restart forgets everything
+
+tools:
+  ticket_sales: {import: "festival_tools:ticket_sales"}
+  daily_sales: {import: "festival_tools:daily_sales"}
+  programme: {import: "festival_tools:programme"}
+  volunteers: {import: "festival_tools:volunteers"}
+  budget: {import: "festival_tools:budget"}
+  applications: {import: "festival_tools:applications"}
+  read_application: {import: "festival_tools:read_application"}
+  confirm_stall: {import: "festival_tools:confirm_stall"}      # changes something, so it waits for a yes
+
+entry: [festival]
+
+agents:
+  festival:
+    kind: orchestrator
+    role: assistant                 # each person has one lasting chat with it, beside the others
+    description: Runs the office of the Harbour Lights festival - tickets, programme, stalls, volunteers, budget.
+    answer: {parts: [tables], attempts: 1, refused: leave_out}
+    prompt: |
+      You run the office of the Harbour Lights festival. Somebody stands at your desk: answer in two to four plain
+      sentences, with a table only where things are compared. Ask a tool once and answer from what it gives; don't work
+      out what nobody asked.
+      What has to be done for each stall, such as reading its letter, goes to run_phases in one phase, one piece a
+      stall, with only the fields that the question asks about: whether a stall is insured is one yes or no. Then answer
+      from the rows. Asked to confirm a stall, call confirm_stall at once: the person sees what is confirmed and says
+      yes or no. Websites are for the helper.
+      The office's rule on insurance: a stall is insured when its letter says so, whatever papers are missing; those are
+      looked at later. It is not insured when the letter says that it has none, that it ran out, or that it is still
+      being applied for. Pass this rule on with the work.
+    members: [reader, helper]
+    workflow: true
+    max_parallel: 6
+    ask_user: true
+    tools: [ticket_sales, daily_sales, programme, volunteers, budget, applications, confirm_stall, query, calculate,
+            make_artifact, propose_standing_agent, add_todo, todos, read_notes, read_attachment, save_data, save_text,
+            open_file, list_files, make_agent, change_agent, open_thread, work_status, follow_up, change_work]
+  reader:
+    kind: worker
+    description: Reads the letter of one stall holder and says what is in it.
+    tools: [read_application]
+    effort: low
+    prompt: |
+      Read the letter once and hand in only what you were asked for, in as few words as it takes.
+  helper:
+    kind: worker
+    description: Looks things up on websites and does errands there, on a computer of its own.
+    computer: [browser]
+    ask_user: true
+    effort: low
+    prompt: |
+      Hand in as soon as you have read what you were asked for. Read it once: don't look for it a second time, and work
+      nothing out that nobody asked for.
+
+computer:
+  name: festival
+  idle_minutes: 20
+  act_on: [en.wikipedia.org]        # elsewhere it asks before it types or clicks
+
+artifacts:
+  brand: {name: Harbour Lights, footer: "Harbour Lights festival, made-up figures"}
+  theme: {accent: "#0f6b66", palette: ["#0f6b66", "#e08a2e", "#6b7f8a", "#b4532a", "#4a6fa5"]}
+  effort: low
+  browser: docker
+  kinds: {app: {}}
+
+memory: {profile: {every: 3}, notebook: {}}
+notes: {}
+folder: {}                          # files that people and agents share
+own_agents: {}                      # people make agents of their own, for themselves
+depth:                              # how much work a question gets; the person chooses
+  quick: {effort: low, words: "Answer from one look."}
+  thorough: {words: "Check it from more than one side, and say what you compared."}
+skills: {}
+preferences: {apply: [language, timezone]}
+notices: {}
+shares: {days: 14}
+approvals: {may_allow: [confirm_stall], from_chat: true}
+standing: {min_minutes: 60, try_run: true}
+observability: {feedback: {tell_agents: true}}
+channels: {open_threads: allow, tell_when_done: true, long_work: send_on}   # the assistant says when such work has ended
+
+server:
+  search_chats: true
+  cors_origins: ["http://localhost:5173"]
+
+voice:
+  stt: {provider: qwen, base_url: "env:KEYSTONE_SPEECH_BASE_URL:-", api_key: "env:KEYSTONE_SPEECH_API_KEY:-", model: qwen3-asr}

@@ -26,8 +26,10 @@ def join(left: Table, right: Table, key: str, right_key: str, *, columns: Sequen
                             fix=f"name the columns to add without it, or rename it: {{'{clash[0]}': "
                                 f"'other_{clash[0]}'}}")
     index: dict[str, Row] = {}
+    nameless = 0
     for row in right.rows:
         if (k := key_of(row.get(right_key))) is None:
+            nameless += 1
             continue
         if k in index:
             raise KeystoneError(f"'{right_key}' repeats in {{{right.source}}} (e.g. {row.get(right_key)!r})",
@@ -56,9 +58,12 @@ def join(left: Table, right: Table, key: str, right_key: str, *, columns: Sequen
                     + (f" = {right_key}" if right_key != key else "")
                     + (f"; {len(only_right)} keys only in the other list" + (" added" if keep_both else " left out")
                        if only_right else "")
+                    + (f"; {nameless} rows of the other list have no {right_key} and are left out" if nameless else "")
                     + ("; a figure a list has no row for is 0, as you asked" if absent_as_zero else ""))
     left.rows = rows
     left.units.update({n: right.units[c] for c, n in named.items() if c in right.units})
     left.whole = left.whole and right.whole
     left.caveats += [c for c in right.caveats if c not in left.caveats]
+    if keep_both and nameless:
+        left.caveats.append(f"{nameless} rows of {right.source} have no {right_key} and are left out")
     return only_left, only_right

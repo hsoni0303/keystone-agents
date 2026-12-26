@@ -49,14 +49,15 @@ class Server:
         needs += ["max_model_calls"] if any(w.max_model_calls is not None for w in ways) else []
         return f"`{needs[0]}` needs the project itself, not a server" if needs else None
 
-    async def faults(self, most: int) -> list[Fault]:
+    async def faults(self, most: int, *, sent_back: bool = False) -> list[Fault]:
         """The newest answers that were found wrong. `headers` must sign in somebody who may review."""
         found: list[Fault] = []
         async with client(base_url=self.url, timeout=self.timeout, transport=self.transport,
                           headers=self.headers) as http:
             after: str | None = None
             while len(found) < most:
-                asked = {"limit": min(PAGE, most - len(found))} | ({"after": after} if after else {})
+                asked: dict[str, Any] = {"limit": min(PAGE, most - len(found)), "sent_back": sent_back}
+                asked |= {"after": after} if after else {}
                 page = _checked(await http.get("/review", params=asked))
                 for one in page["answers"]:
                     found.append(Fault.model_validate(_checked(await http.get(f"/review/{one['code']}"))))

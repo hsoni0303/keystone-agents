@@ -4,6 +4,7 @@ written again."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -17,14 +18,26 @@ from keystone.context.own import own_words
 from keystone.core.clock import own_zone, zone_of
 from keystone.core.errors import NotFoundError
 from keystone.core.hashing import new_id
+from keystone.core.holding import refused
 from keystone.core.principal import Principal, public_thread
 from keystone.core.run import RunContext, current
 from keystone.core.tooling import Runtime
+from keystone.core.turns import Turns
 from keystone.core.words import phrase
 from keystone.memory.config import ProfileConfig
-from keystone.memory.figures import line_figure
 from keystone.memory.kind import Answered, Change, Edit, Item, MemoryKind, MemoryRefused
-from keystone.memory.learning import CHANGE, LEARN, TIDY, NewLine, ProfileChanges, T, Tidied, Written, written
+from keystone.memory.learning import (
+    CHANGE,
+    LEARN,
+    TIDY,
+    NewLine,
+    ProfileChanges,
+    T,
+    Tidied,
+    Written,
+    contradicting,
+    written,
+)
 from keystone.memory.offering import offer
 from keystone.memory.shelf import Shelf, Value, now
 from keystone.verify.numbers import given_numbers, written_numbers
@@ -38,6 +51,8 @@ READ_AGAIN = 40
 """Questions kept once they were read: what comes back is only seen beside them."""
 QUESTION_CHARS = 1000
 """Of a question, what is read to learn from it."""
+INSTEAD_S = 6
+"""How long the person waits for that model call at most."""
 REMOVED, ASKED, NOTES = "removed", "asked", "notes"
 """What is kept beside the lines: those not to be learned again, the questions, and how far the learning is."""
 LAST, STATE = "last", "state"
@@ -91,6 +106,7 @@ class Profile(MemoryKind):
         self.parts = {name: part.label or name.replace("_", " ").capitalize()
                       for name, part in self.config.parts.items()}
         self._learning: set[tuple[str, ...]] = set()
+        self._writing = Turns()
 
     async def load(self, shelf: Shelf) -> list[Value]:
         return self._sorted(await shelf.all())
@@ -110,26 +126,19 @@ class Profile(MemoryKind):
     def _item(self, key: str, value: Value) -> Item:
         return Item(id=key, kind=self.name, title=value["text"], part=value.get("part"), at=value["at"],
                     changed_at=value["changed_at"], source=value["source"], editable=["title"],
+                    before=self.before(value),
                     chat=public_thread(value["from"]) if value.get("from") else None)
 
     async def items(self, shelf: Shelf) -> list[Item]:
         return [self._item(key, value) for key, value in (await shelf.all()).items()]
 
     def checked(self, text: str) -> str:
-        """The line as it is kept; refused with the reason when it can't be."""
-        text = " ".join(text.split())
-        if not any(c.isalnum() for c in text):
-            raise MemoryRefused("there is nothing to remember")
-        if len(text) > self.config.max_chars:
-            raise MemoryRefused(f"a line has {self.config.max_chars} characters at most", fix="say it shorter")
-        if figure := line_figure(text, self.memory.is_measure):
-            raise MemoryRefused(f"'{figure}' is a figure, and figures are read anew each time")
-        return text
+        return self.line(text, self.config.max_chars)
 
     async def _put(self, shelf: Shelf, text: str, *, part: str | None = None, source: str = "person",
-                   old: Value | None = None, thread: str | None = None) -> Item:
+                   old: Value | None = None, thread: str | None = None, replaced: Value | None = None) -> Item:
         value: Value = {"text": text, "part": part, "source": source, "at": old["at"] if old else now(),
-                        "changed_at": now(), "from": thread}
+                        "changed_at": now(), "from": thread, "replaced": replaced}
         await shelf.put(key_of(text), value)
         if source == "person":
             await shelf.beside(REMOVED).drop(key_of(text))
@@ -143,32 +152,61 @@ class Profile(MemoryKind):
     async def add(self, shelf: Shelf, values: Mapping[str, Any]) -> Item:
         return await self.save(shelf, str(values.get("title") or values.get("text") or ""))
 
-    async def save(self, shelf: Shelf, text: str, *, thread: str | None = None) -> Item:
+    async def save(self, shelf: Shelf, text: str, *, thread: str | None = None, instead: str | None = None) -> Item:
+        """Keep a line, in the place of the one with the id `instead`, if any."""
         text, have = self.checked(text), await shelf.all()
-        own = [k for k, v in have.items() if v["source"] == "person"]
+        gone = have.get(instead) if instead and instead != key_of(text) else None
+        own = [k for k, v in have.items() if v["source"] == "person" and not (gone and k == instead)]
         if len(own) >= self.config.most and key_of(text) not in own:
             raise MemoryRefused(f"{self.config.most} lines are kept already", fix="delete one first")
-        return await self._put(shelf, text, old=have.get(key_of(text)), thread=thread)
+        if gone is not None and instead is not None:
+            await self._remove(shelf, instead, gone["text"])
+        return await self._put(shelf, text, old=have.get(key_of(text)), thread=thread,
+                               replaced=self.replaced(instead, gone) if gone and instead else None)
+
+    async def take_back(self, shelf: Shelf, id: str) -> Item | None:
+        back = await super().take_back(shelf, id)
+        if back is not None:
+            await shelf.beside(REMOVED).drop(back.id)
+        return back
+
+    async def contradicted(self, shelf: Shelf, text: str, person: Principal) -> str | None:
+        """The id of the line that can't hold beside this new one. None when there is none, or when nobody could say in
+        time: then both stay."""
+        lines = [v for v in self._sorted(await shelf.all()) if v["id"] != key_of(text)]
+        if not lines:
+            return None
+        try:
+            async with asyncio.timeout(INSTEAD_S):
+                line = await contradicting(self.memory.models, self.config.model, [v["text"] for v in lines], text,
+                                           person.user_id)
+        except Exception as exc:
+            log.info("whether a line takes the place of another could not be found out: %r", exc)
+            return None
+        return str(lines[line]["id"]) if line is not None and 0 <= line < len(lines) else None
 
     async def change(self, shelf: Shelf, id: str, values: Mapping[str, Any]) -> Item:
         old = await self.one(shelf, id)
         text = self.checked(str(values.get("title") or old["text"]))
         if key_of(text) != id:
             await self._remove(shelf, id, old["text"])
-        return await self._put(shelf, text, part=old.get("part"), old=old, thread=old.get("from"))
+        return await self._put(shelf, text, part=old.get("part"), old=old, thread=old.get("from"),
+                               replaced=self.replaced(id, old) if key_of(text) != id else None)
 
     async def drop(self, shelf: Shelf, id: str) -> None:
         await self._remove(shelf, id, (await self.one(shelf, id))["text"])
 
     async def clear(self, shelf: Shelf) -> None:
-        for one in (shelf, *(shelf.beside(name) for name in (REMOVED, ASKED, NOTES))):
-            await one.clear()
+        async with self._writing.of(shelf.namespace):
+            for one in (*(shelf.beside(name) for name in (ASKED, REMOVED, NOTES)), shelf):
+                await one.clear()
 
     async def forget_chat(self, shelf: Shelf, thread: str) -> None:
         """Its questions are not learned from any more. A line outlives the chat it was said in; the way back goes."""
-        await shelf.beside(ASKED).clear(thread=thread)
-        for key, value in (await shelf.all(**{"from": thread})).items():
-            await shelf.put(key, value | {"from": None})
+        async with self._writing.of(shelf.namespace):
+            await shelf.beside(ASKED).clear(thread=thread)
+            for key, value in (await shelf.all(**{"from": thread})).items():
+                await shelf.put(key, value | {"from": None})
 
     async def keep(self, shelf: Shelf, answered: Sequence[Answered], ctx: RunContext) -> None:
         if not self.config.learn:
@@ -208,14 +246,18 @@ class Profile(MemoryKind):
             changes.add = shown
             theirs = [v["question"] for v in asked_all] + [v["text"] for v in before]
             own = {n for text in theirs for n in given_numbers(text)} | times_of(asked_all)
-            await self._learned(shelf, before, {key_of(r) for r in removed}, changes, own)
-            kept = _newest(old | new, READ_AGAIN)
-            for key, value in asked.items():
-                if key not in kept:
-                    await shelf.beside(ASKED).drop(key)
-                elif not value.get("read"):
-                    await shelf.beside(ASKED).put(key, value | {"read": True})
-            await shelf.beside(NOTES).put(STATE, {"at": now()})
+            async with self._writing.of(shelf.namespace):
+                if not (old.keys() | new.keys()) <= (await shelf.beside(ASKED).all()).keys():
+                    log.info("nothing was learned: some of the questions were deleted meanwhile")
+                    return
+                await self._learned(shelf, before, {key_of(r) for r in removed}, changes, own)
+                kept = _newest(old | new, READ_AGAIN)
+                for key, value in asked.items():
+                    if key not in kept:
+                        await shelf.beside(ASKED).drop(key)
+                    elif not value.get("read"):
+                        await shelf.beside(ASKED).put(key, value | {"read": True})
+                await shelf.beside(NOTES).put(STATE, {"at": now()})
         finally:
             self._learning.discard(shelf.namespace)
 
@@ -348,24 +390,26 @@ class Profile(MemoryKind):
         if confirm != "never" and not can_ask:
             return []
 
-        async def remember(line: str, runtime: Runtime) -> str:
+        async def remember(line: str, runtime: Runtime) -> tuple[str, dict[str, Any]]:
             ctx = current(runtime)
             try:
                 line = self.checked(line)
             except MemoryRefused as exc:
-                return f"Not kept: {exc.advice}"
+                return refused(f"Not kept: {exc.advice}")
             shelf = self.memory.of(ctx).shelf(ctx.principal, self.name) if self.memory.knows(ctx.principal) else None
 
             async def save() -> Item:
                 assert shelf is not None
-                return await self.save(shelf, line, thread=ctx.thread_id)
+                return await self.save(shelf, line, thread=ctx.thread_id,
+                                       instead=await self.contradicted(shelf, line, ctx.principal))
 
             return await offer(
                 self.memory, ctx, ctx.display.say(ASKS, line), save=save,
                 ask=confirm == "ask" or (confirm == "own_words" and not own_words(ctx, line)),
                 kept="Kept. Say so in a few words.", otherwise="It counts for this chat only.")
 
-        return [StructuredTool.from_function(coroutine=remember, name=NAME, description=(
+        return [StructuredTool.from_function(
+            coroutine=remember, name=NAME, response_format="content_and_artifact", description=(
             "Remember something lasting about the person, when they ask you to ('remember that I work on Saturdays') "
             "or tell you how they want to be answered from now on ('always give me the table first'). "
             "What they only mention on the way to a question ('I look after the garden, when is it watered?') is not "

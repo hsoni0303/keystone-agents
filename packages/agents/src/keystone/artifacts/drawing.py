@@ -105,6 +105,13 @@ def _labels_too_wide(canvas: Canvas) -> bool:
         line.endswith("…") for text in chart.labels for line in canvas.font.lines(text, SMALL, slot - 6, 2))
 
 
+def row_height(chart: Chart) -> float:
+    """What each name of a chart of lying bars takes."""
+    lanes = 1 if chart.form == "stacked" else len(chart.beside()[0])
+    return min(ROW if lanes == 1 else lanes * (max(8.0, min(BAR, 40.0 / lanes)) + GAP) + 10,
+               MOST_HEIGHT / len(chart.labels))
+
+
 def _bars(canvas: Canvas) -> None:
     """Bars lying down, names on their left, each with its value at its end."""
     chart, font = canvas.chart, canvas.font
@@ -112,15 +119,14 @@ def _bars(canvas: Canvas) -> None:
     left = min(max(font.width(text, TEXT) for text in chart.labels) + 8, canvas.width * 0.36)
     totals = [sum(s.values[i] or 0 for s in chart.series) for i in range(len(chart.labels))]
     drawn = totals if stacked else [v for s in chart.series for v in s.values if v is not None]
-    right = max(font.width(canvas.shown(v, chart.unit), TEXT) for v in drawn) + 8
+    right = max(font.width(canvas.figure(v), TEXT) for v in drawn) + 8
     below = right if min(drawn) < 0 else 0.0
     span = axis(drawn, left + below, canvas.width - left - below - right, zero=True)
     span.low, span.high = min(0.0, *drawn), max(0.0, *drawn)
     zero = span.at(0)
     beside = chart.beside()
     lanes = 1 if stacked else len(beside[0])
-    row = min(ROW if lanes == 1 else lanes * (max(8.0, min(BAR, 40.0 / lanes)) + GAP) + 10,
-              MOST_HEIGHT / len(chart.labels))
+    row = row_height(chart)
     thick = min(BAR, (row - 6) / lanes - (GAP if lanes > 1 else 0))
     top = canvas.y
     for i, label in enumerate(chart.labels):
@@ -152,8 +158,9 @@ def _bar_lying(canvas: Canvas, series: Series, value: float | None, zero: float,
         return
     end = span.at(value)
     if value:
-        canvas.bar(min(zero, end), y, abs(end - zero), thick, canvas.color(series), "right" if value > 0 else "left")
-    canvas.text(end + (5 if value >= 0 else -5), middle, canvas.shown(value, canvas.chart.unit), size, SOFT,
+        canvas.bar(min(zero, end), y, abs(end - zero), thick, canvas.color(series, value),
+                   "right" if value > 0 else "left")
+    canvas.text(end + (5 if value >= 0 else -5), middle, canvas.figure(value), size, SOFT,
                 "start" if value >= 0 else "end")
 
 
@@ -227,7 +234,7 @@ def _upright(canvas: Canvas) -> None:
                 continue
             end, zero = up.at(one), up.at(0)
             if one:
-                canvas.bar(start, min(zero, end), thick, abs(end - zero), canvas.color(series),
+                canvas.bar(start, min(zero, end), thick, abs(end - zero), canvas.color(series, one),
                            "up" if one > 0 else "down")
             _cap(canvas, start + thick / 2, end if one >= 0 else end - SMALL - 6, one,
                  slot if lanes == 1 else thick + GAP)
@@ -238,10 +245,10 @@ def _upright(canvas: Canvas) -> None:
 def _cap(canvas: Canvas, x: float, y: float, value: float, room: float) -> None:
     """A column's value above it, where every column has room for its own."""
     chart = canvas.chart
-    widest = max(canvas.font.width(canvas.shown(v, chart.unit, short=True), SMALL)
+    widest = max(canvas.font.width(canvas.figure(v, short=True), SMALL)
                  for s in chart.series for v in s.values if v is not None)
     if widest <= room - 4:
-        canvas.over_grid(x, y + 4, canvas.shown(value, chart.unit, short=True), "middle")
+        canvas.over_grid(x, y + 4, canvas.figure(value, short=True), "middle")
 
 
 def _lines(canvas: Canvas, up: Axis, left: float, right: float) -> None:

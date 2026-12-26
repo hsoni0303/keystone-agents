@@ -13,10 +13,10 @@ from typing import Any
 from deepagents.backends.sandbox import BaseSandbox
 from pydantic import BaseModel
 
+from keystone.core.containers import ask_docker
 from keystone.core.errors import KeystoneError, described
 from keystone.core.plugins import ImplSpec, build_impl
 from keystone.sandbox.config import FILES, ROLE, PlaceConfig, SandboxConfig
-from keystone.sandbox.containers import ask_docker
 from keystone.sandbox.docker import DockerSandbox
 from keystone.sandbox.owner import labels, remove_left
 

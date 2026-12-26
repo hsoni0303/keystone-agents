@@ -29,6 +29,10 @@ class Ended:
     ctx: RunContext | None = None
     """A context that holds what the run read."""
     error: str | None = None
+    answered: bool = False
+    """Its person answered what it asked."""
+    seen: bool = False
+    """They were there when it ended, so they need not be told."""
 
 
 class Runner(Protocol):
@@ -41,9 +45,12 @@ class Runner(Protocol):
 
 
 def alone(standing: Standing, run: StandingRun, agent: StandingAgent) -> Unattended:
-    return Unattended(since=utcnow(), why=f"{run.cause.words} {run.cause.hint}".strip(), about=run.cause.about,
-                      drafts=agent.drafts, repeated=agent.repeat, not_repeated=agent.not_repeated or "",
-                      today=day_at(standing.keystone, standing.now()))
+    since = run.started_at if run.asked_at else None  # after an answer it is still the same run
+    return Unattended(since=since or utcnow(), why=f"{run.cause.words} {run.cause.hint}".strip(), about=run.cause.about,
+                      brought=run.cause.brought, outside=run.cause.outside,
+                      unwanted=[n.note or n.text for n in agent.not_wanted],
+                      drafts=agent.drafts, asks=agent.asks, repeated=agent.repeat,
+                      not_repeated=agent.not_repeated or "", today=day_at(standing.keystone, standing.now()))
 
 
 class RunsHere:
@@ -58,7 +65,8 @@ class RunsHere:
             keystone.context(person, thread_id=thread_key(person, agent.chat)))
         ctx.run_id = run.run_id
         try:
-            reply = await keystone.ask(agent.goal, agent=agent.entry, context=ctx)
+            reply = await keystone.ask(agent.goal, agent=agent.entry, context=ctx,
+                                       depth=agent.depth if agent.depth in keystone.builder.depths else None)
         except Exception as exc:
             return Ended("failed", error=told(exc)[1])
         return Ended("waiting" if reply.is_waiting else "finished", reply.final or {}, ctx)

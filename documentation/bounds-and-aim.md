@@ -64,8 +64,28 @@ These hold without any setting. An agent that reaches one finishes with what it 
 | `limits.wall_seconds` | 900 | the question, the whole team together |
 | `limits.model_calls` | 40 | one agent, for one request |
 | `limits.tool_calls` | 60 | one agent, for one request |
+| `limits.tools` | none | single tools of an agent, for one request: `{web_search: 6}`. Names with commas between them share one limit: `{"web_search, read_page": 10}`. Further calls are not made, and the agent works with what it holds |
 
 An agent gets six more model calls to finish. If it still doesn't, the reply says that the question could not be finished, with a flag.
+
+## How deep to look
+
+Name steps under `depth:`. Each says what is different for the agent that is asked and its whole team:
+
+```yaml
+depth:
+  quick:    {effort: low, limits: {model_calls: 8}}
+  normal:   {}                    # what holds when nothing is said
+  thorough: {effort: high, limits: {model_calls: 80}, words: "Look for what speaks against it too."}
+```
+
+| Field | What it does |
+|---|---|
+| `effort` | how hard the models think: `low`, `medium`, `high` |
+| `limits` | only the limits that stand here change |
+| `words` | told to the agents with the question |
+
+A client sends `forwardedProps: {"depth": "thorough"}` with a question, and finds the names in `GET /capabilities` (`depth`, `steps`). An agent that [opens a chat](channels.md) or proposes a [standing agent](standing-agents.md) can say it too. A name that isn't there is refused (`422 depth.unknown`).
 
 ## A limit for a person's day
 

@@ -92,6 +92,7 @@ class Run:
     """Nothing more comes from it."""
     done: bool = False
     """And all of it can be seen."""
+    began: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
     task: asyncio.Task[None] | None = None
     changed: asyncio.Condition = field(default_factory=asyncio.Condition)

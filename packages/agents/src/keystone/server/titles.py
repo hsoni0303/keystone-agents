@@ -35,6 +35,9 @@ is about (a greeting, a test), reply with: none"""
 
 def first_title(question: str, display: Display) -> str:
     """The first question as a title, cut at a word."""
+    first, _, rest = question.strip().partition("\n")
+    if rest.strip() and first.startswith("[") and first.rstrip().endswith("]"):  # an app says what is on the screen
+        question = rest
     line = " ".join(question.split())
     if len(line) <= LONGEST:
         return line or display.say(NEW_CHAT)

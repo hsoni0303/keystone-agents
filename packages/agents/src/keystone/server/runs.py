@@ -18,12 +18,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import statistics
 import time
+from collections import defaultdict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from functools import partial
 from typing import Any
 
 from ag_ui.core import BaseEvent, CustomEvent, EventType, RunErrorEvent
 
+from keystone.core.depth import NORMAL
 from keystone.core.events import Event
 from keystone.core.http import apart
 from keystone.core.mailbox import Letter
@@ -47,6 +51,7 @@ from keystone.server.run import (
     run_failed,
 )
 from keystone.storage import RunRecord, RunRecords, StorageError, TooManyRunsError
+from keystone.storage.runs import USUAL_FROM, USUAL_OF
 
 log = logging.getLogger("keystone.server")
 
@@ -61,15 +66,19 @@ HERE_S = 5.0
 
 class RunRegistry:
     def __init__(self, *, retain_seconds: float = 600.0, keepalive_seconds: float = 15.0,
-                 stop_seconds: float = 30.0, records: RunRecords | None = None, most_at_once: int | None = None
-                 ) -> None:
-        """`most_at_once`: the runs a person may have going, on all servers together."""
+                 stop_seconds: float = 30.0, records: RunRecords | None = None, most_at_once: int | None = None,
+                 kept_for_person: int = 0) -> None:
+        """`most_at_once`: the runs a person may have going, on all servers together. `kept_for_person`: those of them
+        that a run started by an agent never takes."""
         self.retain_seconds = retain_seconds
         self.keepalive_seconds = keepalive_seconds
         self.stop_seconds = stop_seconds
         self.records = records
         self.most_at_once = most_at_once
+        self.kept_for_person = kept_for_person
         self._runs: dict[RunKey, Run] = {}
+        self._took: dict[tuple[str, str], deque[float]] = defaultdict(partial(deque, maxlen=USUAL_OF))
+        """How long the last answered questions of each agent and depth took, without a database that knows it."""
         self._stop_by: float | None = None
         self._stopping: asyncio.Task[None] | None = None
         self.on_done: list[Callable[[Run], Awaitable[object]]] = []
@@ -105,6 +114,14 @@ class RunRegistry:
         return found | {r.key[0]: r for r in self._runs.values() if r.key[0] in wanted and not r.handed_over
                         and (self.records is None or not r.done)}
 
+    async def given_up(self, thread: str) -> None:
+        """Nobody answers any more what the thread's last run waits with."""
+        for run in self._runs.values():
+            if run.key[0] == thread and run.outcome == "waiting":
+                run.outcome = "cancelled"
+        if self.records is not None:
+            await self.records.given_up(thread)
+
     async def seen(self, run: Run | RunRecord) -> list[BaseEvent]:
         """The run's events so far."""
         if isinstance(run, Run):
@@ -124,6 +141,13 @@ class RunRegistry:
         if self.records is not None:
             await self.records.forget(thread)
 
+    async def usual(self, agent: str, depth: str | None) -> float | None:
+        """How many seconds such questions to this agent mostly take; None while too few were answered."""
+        if self.records is not None:
+            return await self.records.usual(agent, depth)
+        took = self._took[agent, depth or NORMAL]
+        return statistics.median(took) if len(took) >= USUAL_FROM else None
+
     def here(self) -> list[Run]:
         """The runs this server works on."""
         return [r for r in self._runs.values() if not r.done]
@@ -141,10 +165,10 @@ class RunRegistry:
     async def start(self, key: RunKey, events: AsyncIterator[BaseEvent], *, agent: str = "",
                     leaving: Callable[[], list[Letter]] = nobody, hand_over: Callable[[], Awaitable[None]] = nothing,
                     person: dict[str, Any] | None = None, request: dict[str, Any] | None = None,
-                    before: Sequence[BaseEvent] | None = None, limited: bool = True) -> Run:
+                    before: Sequence[BaseEvent] | None = None, limited: bool = True, by_agent: bool = False) -> Run:
         """Run `events` to the end as a task of its own; one run at a time per thread. `person` and `request` are what
         another server needs to go on with it. `before`: the events of a run this server has taken over.
-        `limited`: refused when its person has `most_at_once` going."""
+        `limited`: refused when its person has `most_at_once` going, or `by_agent`, fewer (`kept_for_person`)."""
         self._prune()
         await self._let_end(key[0])
         self._refuse_when_stopping()
@@ -153,6 +177,8 @@ class RunRegistry:
         if before is None and key in self._runs:
             raise id_used()
         most = self.most_at_once if limited and before is None else None
+        if most is not None and by_agent:
+            most -= self.kept_for_person
         if most is not None and self.records is None and self._going(key[0]) >= most:
             raise RunsFullError(most)
         if before is None and self.records is not None:
@@ -217,6 +243,9 @@ class RunRegistry:
             run.to_write.set()
             await writing
         await run.close()
+        if run.outcome == "finished" and self.records is None:
+            props = run.request.get("forwardedProps") or {}
+            self._took[run.agent, props.get("depth") or NORMAL].append(time.monotonic() - run.began)
         for tell in self.on_done if not run.handed_over else ():
             await tell(run)
 
@@ -274,6 +303,13 @@ class RunRegistry:
         run.handed_over = True
         if run.task is not None:
             run.task.cancel()
+
+    async def still_ours(self, run: Run) -> bool:
+        """Whether this server has the run, asked before a write: it may have been silent for so long that another one
+        has taken it. Where it has, no other takes it for the next `lost_after` seconds."""
+        if self.records is not None and not run.handed_over and not await self.records.claim(*run.key):
+            self.lose(run)
+        return not run.handed_over
 
     async def cancel(self, key: RunKey) -> bool:
         """Stop a run; False when it is over, or ending already."""

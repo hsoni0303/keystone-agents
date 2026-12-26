@@ -15,10 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from keystone.core.errors import described
 from keystone.core.fencing import without_hidden
+from keystone.core.shell import SandboxError
 from keystone.sandbox.config import DataTaskConfig, Profile
 from keystone.sandbox.docker import HARNESS
 from keystone.sandbox.life import Cause, answers, cause_of
-from keystone.sandbox.shell import SandboxError
 
 IMAGE = files("keystone.sandbox").joinpath("image")
 SENT = ("step.py", "libraries.py", "marks.py")

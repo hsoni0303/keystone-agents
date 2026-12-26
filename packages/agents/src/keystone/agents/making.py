@@ -18,7 +18,7 @@ from keystone.computer import PageBrowser
 from keystone.computer.config import ContainerConfig
 from keystone.context.prompts import SIGNS
 from keystone.core.check import tool_not_installed
-from keystone.core.errors import Problem
+from keystone.core.errors import Problem, setting_problem
 from keystone.core.holding import view_of
 from keystone.core.references import held_for
 from keystone.core.results import Result
@@ -27,6 +27,7 @@ from keystone.core.specparts import WORKER_CHECKS, ReportSettings
 from keystone.core.specs import AgentSpec, WorkerSpec
 from keystone.core.state import TRIAL
 from keystone.tools import register_tool
+from keystone.verify.protocols import CHECKS as ALL_CHECKS
 
 WRITERS_TOOLS = ("query", "calculate")
 """For a figure or a list the sources hold only in parts: adding up by month, a share, the rows of one group."""
@@ -56,9 +57,10 @@ def writer_for(kind: ArtifactKind, config: ArtifactsConfig, caller: AgentSpec | 
     model, effort = (config.model, None) if config.model or caller is None else (caller.model, caller.effort)
     return WorkerSpec(name=f"{kind.name}_writer", description=kind.about,
                       model=model, effort=config.effort or effort, base_prompt=WRITER,
-                      prompt=kind.guide or None, tools=list(WRITERS_TOOLS),
+                      prompt="\n\n".join(filter(None, [kind.guide, config.guide])) or None, tools=list(WRITERS_TOOLS),
                       handoff=False, context={"recall": {"enabled": False}},
-                      report=ReportSettings(schema_=kind.spec, checks=CHECKS, attempts=config.attempts))
+                      report=ReportSettings(schema_=kind.spec, checks={**CHECKS, **config.checks},
+                                            attempts=config.attempts))
 
 
 def _request(ctx: RunContext, child: RunContext, order: Order) -> str:
@@ -107,6 +109,9 @@ class SpecWriter:
         return Draft(final, child)
 
 
-def artifact_problems(agents: Mapping[str, AgentSpec]) -> list[Problem]:
-    """What making files still needs on this machine."""
-    return tool_not_installed(NAME, agents, "artifacts", "reportlab")
+def artifact_problems(agents: Mapping[str, AgentSpec], config: ArtifactsConfig) -> list[Problem]:
+    """What making files still needs on this machine, and checks that aren't there."""
+    known = sorted(ALL_CHECKS.names())
+    return tool_not_installed(NAME, agents, "artifacts", "reportlab") + [
+        setting_problem("artifacts.checks", f"there is no check '{name}'", f"known: {', '.join(known)}")
+        for name in config.checks if name not in known]

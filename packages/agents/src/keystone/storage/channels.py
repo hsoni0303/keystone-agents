@@ -38,6 +38,10 @@ class Placed:
     """The run that opened it."""
     said: tuple[str, ...] = ()
     """What the person had said when it was opened, and the addresses it was given: what it may use as theirs."""
+    depth: str | None = None
+    """How deep its agent was asked to work (`depth:`)."""
+    chat: tuple[str, ...] = ()
+    """The last messages of the chat it was opened from, where it was given them."""
     created_at: datetime = field(default_factory=utcnow)
 
 
@@ -70,13 +74,17 @@ class ChannelStore(Protocol):
 
     async def placed(self, thread: str) -> Placed | None: ...
 
-    async def chats(self, owner: str, *, channel: str | None = None, asked_in: str | None = None, limit: int = PAGE,
-                    after: Place | None = None) -> list[Placed]:
-        """Those in a channel, or those opened from a chat, the newest first."""
+    async def chats(self, owner: str, *, channel: str | None = None, asked_in: str | None = None,
+                    by_agent: bool | None = None, limit: int = PAGE, after: Place | None = None) -> list[Placed]:
+        """Those in a channel, those opened from a chat, or all that agents opened, the newest first."""
         ...
 
     async def opened_by(self, run_id: str) -> int:
         """How many a run has opened."""
+        ...
+
+    async def said(self, thread: str, *words: str) -> None:
+        """The person said more that the chat an agent opened may use as theirs."""
         ...
 
     async def forget(self, thread: str) -> None:
@@ -140,23 +148,28 @@ class ChannelsHere:
     async def placed(self, thread: str) -> Placed | None:
         return self._placed.get(thread)
 
-    async def chats(self, owner: str, *, channel: str | None = None, asked_in: str | None = None, limit: int = PAGE,
-                    after: Place | None = None) -> list[Placed]:
+    async def chats(self, owner: str, *, channel: str | None = None, asked_in: str | None = None,
+                    by_agent: bool | None = None, limit: int = PAGE, after: Place | None = None) -> list[Placed]:
         return paged((p for p in self._placed.values() if p.owner == owner
-                      and (channel is None or p.channel == channel) and (asked_in is None or p.asked_in == asked_in)),
+                      and (channel is None or p.channel == channel) and (asked_in is None or p.asked_in == asked_in)
+                      and (by_agent is None or p.by_agent == by_agent)),
                      lambda p: (p.created_at, p.thread), limit, after)
 
     async def opened_by(self, run_id: str) -> int:
         return sum(p.run_id == run_id for p in self._placed.values())
 
+    async def said(self, thread: str, *words: str) -> None:
+        if (found := self._placed.get(thread)) is not None:
+            self._placed[thread] = replace(found, said=(*found.said, *words))
+
     async def forget(self, thread: str) -> None:
         self._placed.pop(thread, None)
-        self._placed = {k: replace(p, asked_in=None, said=()) if p.asked_in == thread else p
+        self._placed = {k: replace(p, asked_in=None, said=(), chat=()) if p.asked_in == thread else p
                         for k, p in self._placed.items()}
 
 
 CHANNEL = "id, owner, name, about, by_agent, archived, created_at"
-PLACED = "thread, owner, channel, by_agent, asked_in, run_id, said, created_at"
+PLACED = "thread, owner, channel, by_agent, asked_in, run_id, said, depth, chat, created_at"
 SETTABLE = ("name", "about", "archived")
 # ruff: noqa: S608 - the only text put into these queries is CHANNEL, PLACED, SETTABLE and fixed conditions
 
@@ -207,10 +220,10 @@ class LastingChannels:
 
     async def open(self, placed: Placed) -> bool:
         return bool(await self.storage.do(
-            f"INSERT INTO keystone_placed ({PLACED}) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+            f"INSERT INTO keystone_placed ({PLACED}) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (thread) DO NOTHING", (
                 placed.thread, placed.owner, placed.channel, placed.by_agent, placed.asked_in, placed.run_id,
-                as_json(placed.said), placed.created_at)))
+                as_json(placed.said), placed.depth, as_json(placed.chat), placed.created_at)))
 
     async def put(self, thread: str, owner: str, channel: str | None) -> None:
         await self.storage.do("INSERT INTO keystone_placed (thread, owner, channel) VALUES (%s, %s, %s) "
@@ -221,9 +234,9 @@ class LastingChannels:
         row = await self.storage.row(f"SELECT {PLACED} FROM keystone_placed WHERE thread = %s", (thread,))
         return _placed(row) if row else None
 
-    async def chats(self, owner: str, *, channel: str | None = None, asked_in: str | None = None, limit: int = PAGE,
-                    after: Place | None = None) -> list[Placed]:
-        given = {"owner": owner, "channel": channel, "asked_in": asked_in}
+    async def chats(self, owner: str, *, channel: str | None = None, asked_in: str | None = None,
+                    by_agent: bool | None = None, limit: int = PAGE, after: Place | None = None) -> list[Placed]:
+        given = {"owner": owner, "channel": channel, "asked_in": asked_in, "by_agent": by_agent}
         wanted = {name: value for name, value in given.items() if value is not None}
         page, place = newest("created_at", limit, after, id="thread")
         return [_placed(row) for row in await self.storage.rows(
@@ -233,12 +246,17 @@ class LastingChannels:
     async def opened_by(self, run_id: str) -> int:
         return await self.storage.count("keystone_placed WHERE run_id = %s", (run_id,))
 
+    async def said(self, thread: str, *words: str) -> None:
+        await self.storage.do("UPDATE keystone_placed SET said = (said::jsonb || %s::jsonb)::json WHERE thread = %s",
+                              (as_json(words), thread))
+
     async def forget(self, thread: str) -> None:
         async with self.storage.connection() as conn, conn.transaction():
             await conn.execute("DELETE FROM keystone_placed WHERE thread = %s", (thread,))
-            await conn.execute("UPDATE keystone_placed SET asked_in = NULL, said = '[]' WHERE asked_in = %s", (thread,))
+            await conn.execute("UPDATE keystone_placed SET asked_in = NULL, said = '[]', chat = '[]' "
+                               "WHERE asked_in = %s", (thread,))
 
 
 def _placed(row: dict[str, Any]) -> Placed:
-    kept: dict[str, Any] = {**row, "said": tuple(row["said"])}
+    kept: dict[str, Any] = {**row, "said": tuple(row["said"]), "chat": tuple(row["chat"])}
     return Placed(**kept)

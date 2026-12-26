@@ -18,12 +18,15 @@ from keystone.core.display import Display, figure
 from keystone.core.references import BRACED, OPENED, Token, bare, find_result, resolve, strings
 from keystone.core.results import Results
 from keystone.core.units import is_number, split
+from keystone.core.wording import rises
 from keystone.verify.held import LONGEST_NAME, Held, HeldFigure, is_named_after
 from keystone.verify.numbers import CURRENCY, CURRENCY_CODES, DASH, SIGN_AFTER, TypedFigure, in_digits, quantity_word
 from keystone.verify.shares import share_refused
 
 BESIDE_WORDS, GLOSS_WORDS = 1, 6
 """Words that may stand between two writings of one figure: side by side, and with one of them in brackets."""
+SAID_BEFORE = 20
+"""Characters before a figure that are said back to its writer."""
 _BARE = re.compile(r"(?<![\w{.\[])[a-z][a-z_]*\d+(?:\.[A-Za-z_]\w*|\[\d+\])+(?![\w}\[])")
 _VALUE = re.compile(rf"[-+\u2212~\u2248]?\s?(?:[{CURRENCY}]\s?|(?:{CURRENCY_CODES})\s)?\d")
 _BREAK = re.compile(r"[\d.,;:!?\n{}]")
@@ -155,6 +158,16 @@ def closed(text: str, results: Results) -> str:
         return match.group(0) if resolve(ref, results) is None else f"{{{ref}}}{after}"
 
     return OPENED.sub(one, text)
+
+
+def sourced(text: str, results: Results) -> str:
+    """`text` with a page cited as what it is: `{w1}`, or its address typed out, becomes `{w1.url}`."""
+    pages = {r.id: str(r.value["url"]) for r in results.all()
+             if r.outside and isinstance(r.value, dict) and isinstance(r.value.get("url"), str)}
+    text = BRACED.sub(lambda m: f"{{{m[1].strip()}.url}}" if m[1].strip() in pages else m[0], text)
+    for id, url in pages.items():
+        text = re.sub(rf"(?<![\w/<\"])(?<!\]\(){re.escape(url)}(?![\w/?#&=%-])", f"{{{id}.url}}", text)
+    return text
 
 
 def link_figures(text: str, held: Held) -> tuple[str, list[str]]:
@@ -305,3 +318,10 @@ def units_beside_references(text: str, held: Held) -> list[tuple[str, str]]:
             wrong.append((written, "the figure is held without that unit: calculate it with `unit` and cite that, "
                                    "or write the reference alone"))
     return wrong
+
+
+def signs_against(text: str, held: Held) -> list[tuple[str, str]]:
+    """Figures below zero that the words say something rose by. A fall is written without its sign (`core.wording`)."""
+    return [(text[max(0, m.start() - SAID_BEFORE):m.end()], f"{m.group(0)} is below zero: say that it fell")
+            for m in BRACED.finditer(text) if (found := resolve(m.group(1), held.results)) is not None
+            and is_number(found.value) and found.value < 0 and rises(text[:m.start()])]

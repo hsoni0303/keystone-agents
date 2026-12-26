@@ -3,7 +3,8 @@ person, chats, checks and limits. Whose account it is comes from the link the pe
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ag_ui.core import ResumeEntry, UserMessage
@@ -31,6 +32,8 @@ if TYPE_CHECKING:
     from keystone.agents import Keystone
 
 STOPPING = "server.stopping"
+ALBUM_S = 1.0
+"""How long the other files of an album are waited for: each comes as a message of its own."""
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,12 @@ class Caller:
         return thread_key(self.person, self.link.thread) if self.link.thread else None
 
 
+def _together(album: list[Incoming]) -> Incoming:
+    """The files of an album as one message, with what was written under any of them."""
+    return replace(album[0], files=tuple(file for one in album for file in one.files),
+                   text="\n\n".join(one.text for one in album if one.text))
+
+
 class Talk:
     def __init__(self, server: FastAPI, chat_apps: ChatApps, starts: Starts, reach: Reach) -> None:
         self.server, self.chat_apps, self.starts, self.reach = server, chat_apps, starts, reach
@@ -60,13 +69,24 @@ class Talk:
         self.runs, self.words = starts.runs, chat_apps.config.words
         self.linking, self.telling = Linking(chat_apps), Telling(self.keystone, chat_apps)
         self._turns = Turns()
+        self._albums: dict[tuple[str, str, str], list[Incoming]] = {}
+        """The albums that are arriving."""
         self.runs.on_done.append(self._ended)
 
     async def handle(self, name: str, said: Incoming) -> None:
         """Do what a message asks for, one after another for each account. What goes wrong is told there; only that
         this server is stopping is raised, for the message to be delivered again."""
         app = self.chat_apps.app(name)
+        album = (name, said.account, said.album) if said.album is not None else None
+        if album in self._albums:
+            self._albums[album].append(said)
+            return
+        if album is not None:
+            self._albums[album] = [said]
         async with self._turns.of((name, said.account)):
+            if album is not None:
+                await asyncio.sleep(ALBUM_S)
+                said = _together(self._albums.pop(album))
             try:
                 if not said.private:
                     if said.pressed is None:
@@ -76,9 +96,9 @@ class Talk:
             except Exception as exc:
                 if getattr(exc, "code", None) == STOPPING:
                     raise
-                await self._failed(app, said.account, exc)
+                await self.failed(app, said.account, exc)
 
-    async def _failed(self, app: ChatApp, account: str, exc: Exception) -> None:
+    async def failed(self, app: ChatApp, account: str, exc: Exception) -> None:
         if isinstance(exc, Refused):
             reason = exc.reason
         elif isinstance(exc, KeystoneError):
@@ -154,6 +174,7 @@ class Talk:
         return await waiting_in(self.keystone, caller.agent, caller.thread, self.chat_apps.config)
 
     async def _said(self, caller: Caller, said: Incoming) -> None:
+        await self.server.state.pace.ask(caller.person)
         text = said.text.strip()
         if said.voice is not None:
             heard = await self._heard(caller, said)
@@ -236,7 +257,9 @@ class Talk:
 
     async def _pressed(self, caller: Caller, said: Incoming) -> None:
         """A button answers the question it was made for, while that still waits, and no other."""
-        _, key, chosen = [*(said.pressed or "").split(":"), "", ""][:3]
+        _, key, chosen, thread = [*(said.pressed or "").split(":", 3), "", "", ""][:4]
+        if thread:  # they may have begun a new chat since they were asked
+            caller = replace(caller, link=caller.link.model_copy(update={"thread": thread}))
         there = next((waits for waits in await self._waiting(caller) if waits.key == key), None)
         answer, note = there.pressed(chosen) if there else (None, self.words.answered_already)
         if there and answer is not None:

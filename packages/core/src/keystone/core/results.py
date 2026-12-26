@@ -42,6 +42,7 @@ class Result(BaseModel):
     meanings: dict[str, str] = Field(default_factory=dict)
     lists: dict[str, ListInfo] = Field(default_factory=dict)
     source: str | None = None
+    origin: str | None = Field(default=None, description="who published it, as a reader knows them")
     args: dict[str, Any] = Field(default_factory=dict)
     measured_at: datetime | None = Field(default_factory=utcnow, description=(
         "when the data was read; the oldest of what it was made from; none for arithmetic on plain numbers"))

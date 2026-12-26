@@ -9,6 +9,8 @@ round, and hands back the evidence for the agent to answer from.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -17,7 +19,8 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, field_validator
 
-from keystone.agents.evidence import Due, Ledger
+from keystone.agents.closing import begun
+from keystone.agents.evidence import Due, Found, Ledger
 from keystone.agents.members import Team
 from keystone.agents.plans import in_plan
 from keystone.agents.reading import NAME, Reading
@@ -36,6 +39,7 @@ from keystone.core.results import Result
 from keystone.core.run import RunContext, current
 from keystone.core.specparts import ReportSettings
 from keystone.core.specs import AgentSpec, OrchestratorSpec, WorkerSpec
+from keystone.core.state import ASKED_BY_AGENT, GO_AHEAD
 from keystone.core.strict import Strict
 from keystone.core.tooling import Runtime, messages_of, own_tool, parse_fields
 from keystone.core.words import phrase
@@ -63,6 +67,9 @@ WRITE = ("Everything here was read in its source, and `words` stands there as co
          "again or to search for the same. Write the answer from it now. Cite a finding by the passage in its `says`, "
          "in the same sentence as what you take from it; its figures then stay as the source has them, and need no "
          "calculation.")
+TIME = "the time for it was up"
+NOT_OPENED = ("Where `read` says so, nobody opened the page: only the lines a search service showed of it are known. "
+              "Take no more from it than those lines say.")
 LEFT = ("What stayed open was searched for in several ways: another search will hardly find it. Say in the answer that "
         "it was not found. Work out no figure the person did not ask for.")
 NOT_BEGUN = "Not begun. The person read these questions and answered:"
@@ -130,22 +137,24 @@ class Research:
     finders: list[Reading | Researcher]
     asked: list[Due] = field(default_factory=list)
     seen: Look | None = None
+    until: float | None = None
+    """When the looking stops (`time.monotonic`), whatever is still open."""
 
     async def run(self) -> tuple[str, dict[str, Any]]:
         brief = self.brief
         self.ctx.emit("research.started", title=brief.title, questions=[q.model_dump() for q in brief.questions])
         due = [Due(q.id, q.asks, tuple(q.searches)) for q in brief.questions]
-        why = None
+        why, self.until = None, begun(self.ctx, self.rules.seconds)
         for number in range(1, self.rules.rounds + 1):
             before = len(self.ledger.evidence)
             self.asked += due
-            for finder in self.finders:
-                self.ledger.take(await finder.find(due))
-            why = used_up(self.ctx)
+            late = await self._find(due)
+            why = used_up(self.ctx) or (TIME if late else None)
             if why is None and self.ledger.evidence:
                 self.seen = await self._look() or self.seen
             due = self._further()
-            self.ctx.emit("research.round_ended", round=number, evidence=len(self.ledger.evidence), further=len(due))
+            self.ctx.emit("research.round_ended", round=number, evidence=len(self.ledger.evidence), further=len(due),
+                          states=[s.model_dump() for s in self.seen.states] if self.seen else [])
             if why or not due or len(self.ledger.evidence) == before:
                 break
         result = self._hold()
@@ -155,6 +164,22 @@ class Research:
             return f"Nothing was found that a source says. {self._told(due, why)}", {"result_ids": []}
         self.ctx.emit("results.held", result_id=result.id, kind=result.kind, source=NAME)
         return view_of(self.ctx, result, self._told(due, why))
+
+    async def _find(self, due: Sequence[Due]) -> bool:
+        """Look into what is due, for as long as there is time; what was found until then counts. True: it was up."""
+        for finder in self.finders:
+            found = Found()
+            try:
+                async with asyncio.timeout(None if self.until is None else self.until - time.monotonic()) as limit:
+                    await finder.find(due, found)
+            except TimeoutError:
+                if not limit.expired():
+                    raise
+                self.ctx.emit("research.time_up", title=self.brief.title, seconds=self.rules.seconds)
+                return True
+            finally:
+                self.ledger.take(found)
+        return False
 
     async def _look(self) -> Look | None:
         brief = self.brief
@@ -196,6 +221,8 @@ class Research:
         lines = [f"{len(ledger.evidence)} findings from {ledger.sources()} sources, for {len(self.asked)} questions."]
         if ledger.evidence:
             lines.append(WRITE)
+        if any("read" in e.place.about for e in ledger.evidence):
+            lines.append(NOT_OPENED)
         for q in self.brief.questions:
             found = states.get(q.id)
             state = found.state if found else "not judged" if any(e.question == q.id for e in ledger.evidence) \
@@ -259,7 +286,8 @@ def research_tool(spec: AgentSpec, team: Team, models: ModelProvider, knowledge:
             return refused(brief)
         if len(brief.questions) > rules.questions:
             return refused(f"A research takes {rules.questions} questions at most: ask fewer, and wider ones.")
-        if rules.ask == "plan" and not ctx.alone and not in_plan(ctx):
+        goes_ahead = ctx.alone or in_plan(ctx) or ctx.service(ASKED_BY_AGENT) or ctx.service(GO_AHEAD)
+        if rules.ask == "plan" and not goes_ahead:
             if said := _unheard(brief, messages_of(runtime)):
                 return refused("The person was not asked again: these are all the questions they saw before, and they "
                                f"answered: {said}\n{THEIR_WORD} Leave out what it leaves out.")
@@ -270,7 +298,7 @@ def research_tool(spec: AgentSpec, team: Team, models: ModelProvider, knowledge:
         ledger, finders = Ledger(), list[Reading | Researcher]()
         if rules.web or rules.knowledge:
             finders.append(Reading(ctx, models, rules.model, brief.title, ledger, rules.pages, knowledge,
-                                   rules.knowledge, rules.web))
+                                   rules.knowledge, rules.web, rules.watched))
         if rules.member is not None and isinstance(spec, OrchestratorSpec):
             finders.append(Researcher(ctx, team, spec, rules.member, rules.model, brief.title, brief.leave_out,
                                       ledger))
@@ -283,7 +311,8 @@ def research_tool(spec: AgentSpec, team: Team, models: ModelProvider, knowledge:
         "Begin with it, before any search of your own, which it would only repeat. "
         f"Code looks into all of them in {', '.join(where)}, then into what is still open. You get statements with the "
         "passages they stand in, where sources disagree and what was not found, and write the answer from that. For "
-        "something one or two lookups answer, look it up yourself."))
+        "something one or two lookups answer, look it up yourself."
+        + (f" What can't be found this way, so say so first where it matters: {rules.reach}" if rules.reach else "")))
 
 
 def research_problems(agents: Mapping[str, AgentSpec], has_web: bool, knowledge: Knowledge | None) -> list[Problem]:

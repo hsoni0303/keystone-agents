@@ -10,29 +10,34 @@ from collections.abc import Iterable
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any
 
-from ag_ui.core import BaseEvent
+from ag_ui.core import BaseEvent, RunAgentInput
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import StreamingResponse
-from pydantic import ConfigDict
+from pydantic import BaseModel, ConfigDict
 
 from keystone.agents.unattended import Unattended, asked_alone
 from keystone.channels import Channels
+from keystone.core.background import Background
 from keystone.core.display import Display
 from keystone.core.events import Event
-from keystone.core.principal import Principal, thread_key
+from keystone.core.principal import Principal, public_thread, thread_key
 from keystone.core.standing import News, StandingAgent, StandingError, StandingRun, StandingStateError
 from keystone.server.capabilities import STANDING, features_on, requires
+from keystone.server.chat_state import resume_answers
 from keystone.server.config import served_agents
-from keystone.server.errors import refuse_with
+from keystone.server.errors import Refused, body_within, refuse_with
+from keystone.server.notices import LOOKS_AGAIN_S
 from keystone.server.paging import Paged
-from keystone.server.run import RunBusyError
+from keystone.server.run import Run, RunBusyError
 from keystone.server.starting import Starts, own_question, run_input
 from keystone.server.told import Seen, told_stream
 from keystone.standing import Clock, Draft, Edited, Ended, Rules, Standing
-from keystone.standing.book import DEFAULT_RULES
+from keystone.standing.book import CHAT_OF, DEFAULT_RULES
+from keystone.standing.hooks import LONGEST
 from keystone.standing.recipes import Recipe, recipe_of, team_tools
 from keystone.standing.repeating import Script
 from keystone.standing.running import alone, held_in
+from keystone.standing.trying import Tried
 from keystone.storage import Chat, RunRecord
 
 if TYPE_CHECKING:
@@ -48,6 +53,11 @@ class New(Draft):
 
     channel: str | None = None
     """The channel its chat stands in."""
+
+
+class Fewer(BaseModel):
+    note: str = ""
+    """What is too much, in the person's words; empty: the like of that news."""
 
 
 class Changed(Edited):
@@ -67,7 +77,21 @@ def _clock(keystone: Keystone, config: ServerConfig, starts: Starts, reach: Reac
             return entry in served_agents(keystone, config) and STANDING in features_on(keystone, config, person)
 
         standing.rules = Rules(person=starts.person, may=may)
-    return Clock(standing, ServedRuns(standing, starts, reach))
+    served = ServedRuns(standing, starts, reach)
+    clock = Clock(standing, served)
+    beside = Background()
+
+    async def look(run: Run) -> None:
+        await asyncio.sleep(LOOKS_AGAIN_S)
+        await served.ended(run, clock)
+
+    async def ended(run: Run) -> None:
+        if public_thread(run.key[0]).startswith(CHAT_OF):
+            beside.start(look(run))
+
+    starts.runs.on_done.append(ended)
+    starts.answers = served.answers
+    return clock
 
 
 class ServedRuns:
@@ -104,11 +128,45 @@ class ServedRuns:
         ctx, final = await held_in(self.standing.keystone, agent.entry, person, key[0], run=held_back)
         return Ended(outcome, final, ctx)
 
+    async def answers(self, person: Principal, asked: RunAgentInput) -> RunAgentInput:
+        """The person's answer to what a standing agent asked in its chat: the run goes on as the one it was."""
+        found = await self._asks_in(thread_key(person, asked.thread_id)) if resume_answers(asked) else None
+        if found is None:
+            return asked
+        props = asked.forwarded_props if isinstance(asked.forwarded_props, dict) else {}
+        return asked.model_copy(update={"forwarded_props": {**props, **alone(self.standing, found[1], found[0]
+                                                                              ).as_props()}})
+
+    async def _asks_in(self, thread: str) -> tuple[StandingAgent, StandingRun] | None:
+        """The standing agent whose chat this is, and its run that waits for an answer there."""
+        agent = await self.standing.of_chat(thread)
+        runs = await (await self.standing.store()).runs(agent.id, limit=1) if agent is not None else []
+        return (agent, runs[0]) if agent and runs and runs[0].asked_at and runs[0].ended_at is None else None
+
+    async def ended(self, done: Run, clock: Clock) -> None:
+        """A run ended in the chat of a standing agent that waits there: the person answered it, or asked something
+        else instead."""
+        if (found := await self._asks_in(done.key[0])) is None:
+            return
+        agent, run = found
+        held_back = asked_alone(done.request.get("forwardedProps"))
+        if held_back is None:
+            await clock.answered(agent, run, Ended("cancelled"))
+        elif done.outcome == "waiting":
+            await clock.answered(agent, run, None)
+        elif done.outcome == "finished":
+            person = Principal.model_validate(done.person["person"])
+            ctx, final = await held_in(self.standing.keystone, agent.entry, person, done.key[0], run=held_back)
+            await clock.answered(agent, run, Ended("finished", final, ctx, answered=True, seen=done.watched))
+        else:
+            await clock.answered(agent, run, Ended("cancelled" if done.outcome == "cancelled" else "failed",
+                                                   error=str(getattr(done.events[-1], "message", ""))))
+
     async def _start(self, run: StandingRun, agent: StandingAgent, person: Principal, held_back: Unattended) -> Any:
         """Begin it, once whatever its person asks in the same chat has ended."""
         await self._chat(agent, person)
         asked = run_input(agent.chat, run.run_id, own_question(run.run_id, agent.goal),
-                          props=held_back.as_props())
+                          props=held_back.as_props() | ({"depth": agent.depth} if agent.depth else {}))
         while True:
             try:
                 return await self.starts.asked(agent.entry, person, asked, limited=False)
@@ -154,15 +212,17 @@ async def _shown(standing: Standing, person: Principal, agent: StandingAgent) ->
 def _about(standing: Standing, agent: StandingAgent, channel: str | None) -> dict[str, Any]:
     try:
         trigger = standing.trigger(agent)
-        words, watched = trigger.words(standing.keystone.display), {r.what: r.steps[-1].tool for r in trigger.recipes()}
+        words, watched = standing.words(agent), {r.what: r.steps[-1].tool for r in trigger.recipes()}
     except StandingError:
         words, watched = None, {}
     settings = {k: v for k, v in agent.trigger.items() if not (isinstance(v, dict) and "steps" in v)}
     can = {"proposed": ["confirm", "edit", "delete"], "on": ["edit", "pause", "run", "delete"],
            "paused": ["edit", "resume", "run", "delete"], "done": ["edit", "run", "delete"]}[agent.state]
+    can += ["try"] if standing.config.try_run else []
     return agent.model_dump(mode="json", include={
-        "id", "name", "goal", "entry", "tell", "drafts", "state", "paused", "warnings", "trouble", "next_at",
-        "last_run_at", "created_at", "updated_at"}) | {
+        "id", "name", "goal", "entry", "tell", "drafts", "asks", "keep", "needs", "if_missing", "not_wanted", "depth",
+        "by_code", "state", "paused", "warnings",
+        "trouble", "next_at", "last_run_at", "created_at", "updated_at"}) | {
         "trigger": settings, "runs": words, "watches": watched, "thread_id": agent.chat, "channel": channel,
         "repeats": _repeats(agent), "can": can}
 
@@ -190,7 +250,7 @@ def _moved(told: StandingRun | News, display: Display) -> list[dict[str, Any]]:
     return [m.model_dump(mode="json") | {"words": m.words(display)} for m in told.moved]
 
 
-async def _settings(standing: Standing, person: Principal, entry: str, given: dict[str, Any]) -> dict[str, Any]:
+async def settings_from(standing: Standing, person: Principal, entry: str, given: dict[str, Any]) -> dict[str, Any]:
     """A trigger as it was sent, with what it watches read from the chat that holds it. How to read something is never
     taken from a request."""
     settings = dict(given)
@@ -212,6 +272,7 @@ def standing_routes(app: FastAPI, keystone: Keystone, config: ServerConfig, star
     refuse_with(app, 409, StandingStateError)
     _news_routes(app, standing)
     _step_routes(app, standing)
+    _hook_routes(app, standing)
 
     @app.get("/standing")
     async def listed(person: Person, page: Paged) -> dict[str, Any]:
@@ -222,7 +283,7 @@ def standing_routes(app: FastAPI, keystone: Keystone, config: ServerConfig, star
     @app.post("/standing", status_code=201)
     async def create(body: New, person: Person) -> dict[str, Any]:
         entry = body.entry or next(iter(standing.entries()), "")
-        trigger = await _settings(standing, person, entry, body.trigger)
+        trigger = await settings_from(standing, person, entry, body.trigger)
         await _place(standing, person, body)
         made = await standing.create(person, body.model_dump(exclude={"channel"}) | {
             "entry": entry, "trigger": trigger})
@@ -239,7 +300,7 @@ def standing_routes(app: FastAPI, keystone: Keystone, config: ServerConfig, star
         await _place(standing, person, body, await standing.get(person, id))
         if body.trigger is not None:
             agent = await standing.get(person, id)
-            new = await _settings(standing, person, agent.entry, body.trigger)
+            new = await settings_from(standing, person, agent.entry, body.trigger)
             kept = agent.trigger if new.get("kind", agent.kind) == agent.kind else {}
             changes["trigger"] = {k: v for k, v in {**kept, **new}.items() if v is not None}
         return await _shown(standing, person, await standing.edit(person, id, changes))
@@ -272,6 +333,17 @@ def _step_routes(app: FastAPI, standing: Standing) -> None:
     async def confirm(id: str, person: Person) -> dict[str, Any]:
         return await _shown(standing, person, await standing.confirm(person, id))
 
+    if standing.config.try_run:
+        @app.post("/standing/{id}/try")
+        async def try_out(id: str, person: Person) -> Tried:
+            """It works once while the caller waits; `would` has what it would have changed or sent."""
+            return await standing.try_out(person, id)
+
+    @app.post("/standing/{id}/seen")
+    async def seen(id: str, person: Person) -> dict[str, int]:
+        """They looked at its chat: all it told counts as read."""
+        return {"seen": await standing.seen(person, agent=(await standing.get(person, id)).id)}
+
     @app.post("/standing/{id}/pause")
     async def pause(id: str, person: Person) -> dict[str, Any]:
         return await _shown(standing, person, await standing.pause(person, id))
@@ -279,6 +351,38 @@ def _step_routes(app: FastAPI, standing: Standing) -> None:
     @app.post("/standing/{id}/resume")
     async def resume(id: str, person: Person) -> dict[str, Any]:
         return await _shown(standing, person, await standing.resume(person, id))
+
+
+def _hook_routes(app: FastAPI, standing: Standing) -> None:
+    """How another system wakes one, with `standing.webhooks`."""
+    def shown(id: str, secret: str) -> dict[str, str]:
+        return {"path": f"/hooks/{id}", "secret": secret}
+
+    @app.get("/standing/{id}/hook")
+    async def hook(id: str, person: Person) -> dict[str, str]:
+        """Where to call it, and the secret that signs a call."""
+        return shown(id, await standing.hook(person, id))
+
+    @app.post("/standing/{id}/hook")
+    async def renew(id: str, person: Person) -> dict[str, str]:
+        """Another secret; calls signed with the one before are refused from now on."""
+        return shown(id, await standing.hook(person, id, anew=True))
+
+    @app.post("/hooks/{id}", status_code=202)
+    async def called(id: str, request: Request) -> dict[str, bool]:
+        """Nobody is signed in here: who calls shows it by the signature. Without a right one nothing is said of
+        whether there is such an agent."""
+        if not standing.config.webhooks or not standing.keystone.features.standing:
+            raise Refused(404, "hook.off", "webhooks are not switched on here")
+        body = await body_within(request, LONGEST, "hook.too_long", "a call")
+        taken = await standing.called(id, request.headers, body)
+        if taken is None:
+            raise Refused(401, "hook.unsigned", "the call is not signed as it has to be", fix=(
+                "send webhook-id, webhook-timestamp (now) and webhook-signature, as Standard Webhooks says"))
+        if not taken:
+            raise Refused(409, "hook.not_now", "it takes no calls now: it is paused, or too many wait already",
+                          retry_after=60)
+        return {"accepted": True}
 
 
 def _news_routes(app: FastAPI, standing: Standing) -> None:
@@ -290,6 +394,16 @@ def _news_routes(app: FastAPI, standing: Standing) -> None:
     @app.post("/standing/news/seen")
     async def seen(person: Person, body: Seen | None = None) -> dict[str, int]:
         return {"seen": await standing.seen(person, body.ids if body else None)}
+
+    if standing.config.fewer:
+        @app.post("/standing/news/{id}/fewer")
+        async def fewer(id: str, person: Person, body: Fewer | None = None) -> dict[str, Any]:
+            """Fewer like this: its standing agent as it is now, with `not_wanted`."""
+            return await _shown(standing, person, await standing.fewer(person, id, body.note if body else ""))
+
+        @app.delete("/standing/news/{id}/fewer")
+        async def wanted_again(id: str, person: Person) -> dict[str, Any]:
+            return await _shown(standing, person, await standing.wanted_again(person, id))
 
     @app.get("/standing/news/stream")
     async def stream(request: Request, person: Person, after: str | None = None) -> StreamingResponse:

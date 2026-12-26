@@ -40,7 +40,7 @@ Several can be asked for at once; they are made at the same time. "Make the char
 
 1. The agent names a kind, what the file is for, and the held results it is made from.
 2. A writer, an agent of its own, drafts what goes where. It cites figures and lists by reference and never types one. An export needs no writer.
-3. Code checks the draft: every reference exists, no figure is typed, every comparison the writer states holds (one it forgot to state is asked for once), the chart suits the data, the text fits the slide. Everything wrong goes back in one message; the writer corrects only those places.
+3. Code checks the draft: every reference exists, no figure is typed, every comparison the writer states holds (one it forgot to state is asked for once), the chart suits the data, the text fits the slide and a chart's names can be read there, a chart's title names no row that it leaves out, a workbook's first sheet has six lines of its own at most, and there are as many slides as were asked for (in English; the first slide and the one on the data may be among them). Everything wrong goes back in one message; the writer corrects only those places.
 4. Code fills in the values and makes the files. Workbooks and exports are read back and compared.
 5. Code measures what was made (pages, sheets, rows, marks), and the answer quotes that.
 
@@ -71,6 +71,16 @@ artifacts:
 ```
 
 Without `font`, keystone takes a font on the machine that has every character of the text. On a server without fonts, install some or name one. Every setting is in the [configuration reference](configuration-reference.md).
+
+**Gains and losses, and columns that need a word.** The pack's `labels.yaml` marks them:
+
+```yaml
+columns:
+  change: {label: Change, signed: true}      # bars in theme.gain and theme.loss, each with its sign
+  turnover: {label: Turnover, explain: true} # a workbook's first sheet says what it means (from the tool's fields)
+```
+
+**Your own words and checks for whoever writes a file:** `artifacts.guide` is told to every writer besides the kind's own guide, and `artifacts.checks: {house_style: send_back}` adds [checks of your own](first-team.md#reports-answers-and-checks).
 
 What keystone writes into a file by itself, such as "Page" and "Sources", follows `display.words`, and dates and numbers follow the project's formats. Months and days have their names in the project's language (`display.locale`; in Excel, in the reader's).
 

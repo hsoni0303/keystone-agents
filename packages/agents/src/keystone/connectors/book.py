@@ -20,7 +20,7 @@ from keystone.core.connectors import Connection, ConnectorError, Event, Offer, S
 from keystone.core.errors import ConfigError, FeatureOffError
 from keystone.core.principal import Principal
 from keystone.core.project import settings_of
-from keystone.standing import TRIGGERS
+from keystone.standing import NEEDS, TRIGGERS
 from keystone.storage import (
     ConnectionsHere,
     ConnectionStore,
@@ -62,7 +62,9 @@ class Connectors:
                 keystone.builder.defined_tools.setdefault(tool.name, tool)
             keystone.builder.forget()
         keystone.services.setdefault(TRIGGERS, {})[MailTrigger.kind] = MailTrigger
+        keystone.services.setdefault(NEEDS, {})["account"] = self.signed_in
         if (standing := keystone.services.get("standing")) is not None:
+            standing.checks.setdefault("account", self.signed_in)
             standing.kinds.setdefault(MailTrigger.kind, MailTrigger)
 
     def offers(self, offer: Offer) -> bool:
@@ -80,6 +82,16 @@ class Connectors:
             raise SignInAgainError(f"the person has connected no account with {provider}",
                                    fix="tell them: they connect one in the app, and then ask again")
         return await self.accounts.reading(found, lambda access: call(access.token))
+
+    async def signed_in(self, person: Principal, provider: str) -> str | None:
+        """What is wrong with the person's account there, or None (a check for `needs` of a standing agent)."""
+        async def token(_: str) -> None: ...
+
+        try:
+            await self.as_person(person, provider, token)
+        except SignInAgainError as exc:
+            return exc.message
+        return None
 
     async def offering(self, person: Principal, offer: Offer, account: str | None = None) -> list[Connection]:
         """The person's connections with that, or the one of `account`. Never none: it raises instead."""

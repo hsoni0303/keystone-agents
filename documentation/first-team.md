@@ -88,14 +88,29 @@ ks = Keystone([lead], models=my_model, pack="packs/shop")
 - The orchestrator ends with an answer.
 - In both, a figure is a reference to a held result, `{sales1.p1.total}`, and code writes the number. Code then checks that references exist, no figure was typed, stated comparisons hold, parts add up to their wholes, and a weekday written beside a date is that day's own. What fails goes back once with every problem named; the model corrects those places only.
 - **Rules with a number belong in the agent's `prompt`:** "VAT is 19%", "take off 15 minutes for setting up". The agent may work with the numbers that stand there and name them. So don't write made-up figures there as examples: they would count as given too.
-- `answer.checks` and `report.checks` choose the checks, `answer.attempts` how often a draft goes back (2). After that it goes out with what is wrong written under it. `answer: text` ends in plain text instead.
+- **"I've started it" has to be true** (the check `done`): an answer that says so goes back when no tool did it, for agents with a tool that [starts, arranges, remembers or changes](assistant.md#ive-started-it-has-to-be-true) something.
+- `answer.checks` and `report.checks` choose the checks, `answer.attempts` how often a draft goes back (2). After that it goes out with what is wrong written under it, or, with `answer.refused: leave_out`, without those sentences, and says how many are missing. `answer: text` ends in plain text instead.
+- **Sentences about a whole list are counted by code** (the check `counts`): in "Harbour and Hill are the only two down more than 10%" every figure can be right and the sentence wrong. "The only two", "none", "all", "7 of the 20", "most" and "the rest" are counted over every row, and a wrong one goes back with the right number and the names. A sentence that code can't read whole, such as one about "all branches in the north", is left alone, and so is a list that was cut. It reads English only.
+- The writer doesn't see a figure's value. So code leaves the minus out after "down" or "fell by", writes a unit, a name or a day once where the writer has said it already, and sends "rose" beside a figure below zero back.
+- **A check of your own** is a function that returns what is wrong. Name its module under `plugins` and the check under `answer.checks`:
+
+  ```python
+  from keystone.verify.protocols import CheckContext, Issue, check
+
+  @check("promises")
+  def no_promises(obj, ctx: CheckContext) -> list[Issue]:
+      text = getattr(obj, "summary", "")
+      return [Issue("promises", "summary", "promise no delivery day: say when it was sent")] if "will arrive" in text else []
+  ```
+
+  `ctx.asked` is the question, `ctx.alone` says that nobody is there (a job of a standing agent), `ctx.done` names the tools that did their work for this question.
 - `answer.parts` says what an answer may hold besides its summary, for short answers: `answer: {parts: [tables]}`, or `[]` for the summary alone. Caveats and what was not covered always stay.
 
 ## While it works
 
 - An agent that needs the person asks; the run waits and `resume` continues it.
 - `ks.steer(thread_id, "only online orders")` reaches the agents still working.
-- `ks.answer_now(thread_id)` stops the work: the answer is written from what is there.
+- `ks.answer_now(thread_id)` stops the work: the answer is written from what is there. A model that is still only thinking is given up and asked for a few sentences at once; a reply that says something already is kept.
 
 Members work alone and report to the lead. If they should be asked again, tell each other what they find, or show their work on a board: [Members that work together](working-together.md).
 

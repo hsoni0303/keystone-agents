@@ -10,7 +10,7 @@ from keystone.core.principal import Effort
 from keystone.core.settings import Off
 from keystone.core.strict import Strict
 
-Priority = Literal["interactive", "background"]
+Priority = Literal["talking", "interactive", "thread", "background"]
 CacheFor = Annotated[Literal["5m", "1h", "off"], Off]
 
 
@@ -45,6 +45,9 @@ class ModelConfig(Strict):
         "calls at once to this model's server; models on one server share its queue"))
     when_busy: int = Field(default=16, ge=1, description=(
         "calls at once while the server is busy or doesn't say (a server of your own; others are never asked)"))
+    beside_talk: int | None = Field(default=None, ge=1, description=(
+        "calls at once of all other work while somebody talks with an agent, so that they hear it soon (default: no "
+        "limit of its own; what is spoken goes first in any case)"))
     busy_at: int = Field(default=48, ge=1, description=(
         "requests running on the server, anyone's, from which it counts as busy"))
     load_label: str | None = Field(default=None, description=(

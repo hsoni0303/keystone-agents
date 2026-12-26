@@ -18,6 +18,8 @@ from pydantic import BaseModel, ValidationError
 from keystone.core.fencing import fence
 from keystone.core.principal import Effort
 from keystone.core.tooling import problems_said
+from keystone.models.arguments import decode, repair_json
+from keystone.models.config import Priority
 from keystone.models.factory import calls_for
 from keystone.models.failures import ModelFailedError, check_whole, is_choice_refused
 from keystone.models.protocols import ModelProvider
@@ -31,11 +33,11 @@ LONGEST_WORDS = 2_000
 
 
 async def reply(models: ModelProvider, model: str | None, task: str, said: str, form: type[R], *, person: str,
-                effort: Effort | None = None, background: bool = False) -> R:
-    """The model's reply as a `form`. `person`: whose turn it takes in the queue; `background`: behind those that
-    people wait for."""
+                effort: Effort | None = None, priority: Priority = "interactive") -> R:
+    """The model's reply as a `form`. `person`: whose turn it takes in the queue; `priority`: before or behind
+    whom."""
     asks = _asking(models.get(model, effort), form)
-    calls = replace(calls_for(models, model), priority="background" if background else "interactive")
+    calls = replace(calls_for(models, model), priority=priority)
     asked, wrong = said, ""
 
     async def ask() -> dict[str, Any]:
@@ -47,6 +49,8 @@ async def reply(models: ModelProvider, model: str | None, task: str, said: str, 
         got = await calls.ask(ask, person=person)
         if isinstance(got["parsed"], form):
             return got["parsed"]
+        if (read := _read_again(got["raw"], form)) is not None:
+            return read
         wrong = _wrong(got["parsing_error"], form)
         asked = (f"{said}\n\nYou have replied to this before, and it could not be used: {wrong}. Reply again, with the "
                  f"whole of {form.__name__}. What you had sent:\n{fence(_sent(got['raw']), 'your reply')}")
@@ -79,6 +83,19 @@ def _asking(model: BaseChatModel, form: type[BaseModel]) -> Callable[[list[BaseM
             return {"raw": raw, "parsed": None, "parsing_error": exc}
 
     return ask
+
+
+def _read_again(raw: Any, form: type[R]) -> R | None:
+    """The form as the model meant it, where its lists came as text or its JSON has a slip: asking once more takes as
+    long as the first time."""
+    for called in (*raw.tool_calls, *raw.invalid_tool_calls):
+        try:
+            args = called["args"] if isinstance(called["args"], dict) else repair_json(called["args"] or "")
+            if called["name"] == form.__name__ and isinstance(args, dict):
+                return form.model_validate(decode(args, form.model_json_schema()))
+        except ValueError:  # pydantic's is one too
+            continue
+    return None
 
 
 def _wrong(error: BaseException | None, form: type[BaseModel]) -> str:

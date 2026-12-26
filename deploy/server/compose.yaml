@@ -10,7 +10,8 @@
 # before other people reach it. A model server on this machine is http://host.docker.internal:<port>/v1 in here, and
 # has to listen on more than 127.0.0.1. More servers: `--scale server=3`, without `ports` and behind a load balancer.
 # Data tasks and an agent's computer start containers of their own, which a server in a container can't do; reach a
-# machine that can by `sandbox.places`, or run keystone outside of one.
+# machine that can by `sandbox.places`, or run keystone outside of one. For an agent's computer there is a third way:
+# containers that stand ready beside this one (`keystone computer compose`; documentation/computer.md).
 
 services:
   server:

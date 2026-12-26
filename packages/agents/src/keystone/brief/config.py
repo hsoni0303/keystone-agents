@@ -28,7 +28,8 @@ class OwnSection(Strict):
         "with `ask`: left out while nothing its answer rests on is another than in the last brief that had it"))
     code: ImplSpec | None = Field(default=None, description=(
         "`{impl: pkg.mod:make}`: `make()` gives a function (person, look) -> a text, a list of lines, or None when "
-        "there is nothing to say; `look` has `since`, `now` and `zone`"))
+        "there is nothing to say; `look` has `since`, `now`, `zone`, `names` and "
+        "`preferences`, what the person set"))
 
     @model_validator(mode="after")
     def _one(self) -> Self:

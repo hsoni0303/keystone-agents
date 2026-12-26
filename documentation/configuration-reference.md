@@ -53,6 +53,7 @@ Each is on unless you turn it off, for the app or for one agent.
 | `a2a` | true · false | `true` | agents elsewhere |
 | `standing` | true · false | `true` | agents that watch or run on a schedule |
 | `channels` | true · false | `true` | channels, and chats an agent opens for a piece of work |
+| `own_agents` | true · false | `true` | agents that people make for themselves |
 | `binders` | true · false | `true` | binders: what a person keeps together for some of their chats |
 | `shares` | true · false | `true` | chats shared to be read, with a link |
 | `notes` | true · false | `true` | short texts a person keeps |
@@ -64,6 +65,7 @@ Each is on unless you turn it off, for the app or for one agent.
 | `feedback` | true · false | `true` | thumbs, notes and problem reports on answers |
 | `judges` | true · false | `true` | models that grade a share of the answers |
 | `chat_apps` | true · false | `true` | talking to the agents from a chat app |
+| `folder` | true · false | `true` | a folder of files that all agents of a person share |
 | `web` | true · false | `true` | web search and pages |
 | `files` | true · false | `true` | attached files |
 | `ask_user` | true · false | `true` | asking the person |
@@ -88,6 +90,8 @@ What every agent has.
 | `model` | any |  | a named model (default: `default_model`) |
 | `effort` | `low` · `medium` · `high` |  | how hard the model thinks |
 | `prompt` | text |  | its own instructions, added to keystone's: text or a file |
+| `for_person` | text |  | added to that when a person asks it and reads the answer: how it talks to them |
+| `for_lead` | text |  | added to that when another agent asks it: how it reports |
 | `base_prompt` | text |  | in place of keystone's own instructions for the kind: text or a file, with {label} and {description} |
 | `skills` | list of text |  | folders of SKILL.md files it opens when it needs one |
 | `filesystem` | settings |  | Deep Agents' file tools |
@@ -119,12 +123,16 @@ What every agent has.
 | `knowledge` | list of text |  | collections it may search |
 | `research` | settings |  | the tool `research`: code searches and reads for many questions at once, over several rounds, and brings back statements with the passages they stand in; `true` or with settings (default: none) |
 | `research.web` | true · false | `true` | searches the web and reads pages, with what `web:` sets up |
+| `research.watched` | true · false | `false` | the pages are opened in the browser of the person's computer (`computer:`), one after the other, where the person can watch; at a check for persons they are asked to get through it, for three minutes at most |
 | `research.knowledge` | list of text |  | collections of documents that are searched too |
 | `research.member` | text |  | a member that looks into each question as well, with tools of its own: for a database, or a service |
 | `research.ask` | `plan` · `never` | `plan` | `plan`: the person sees the questions first and may change them; where nobody can be asked it goes ahead |
 | `research.rounds` | whole number | `3` | how often what is still open is looked into |
 | `research.questions` | whole number | `16` | questions looked into in all, over all rounds |
 | `research.pages` | whole number | `30` | pages read in all, also where `web.fetch.max_pages` is less |
+| `research.then` | list of text |  | the tools the agent may use in one round after the findings, before it writes; [] for none (default: all, as often as it likes) |
+| `research.seconds` | number |  | the most a research may take, its answer included: then the next draft goes out with what holds |
+| `research.reach` | text |  | what the places to look in don't have, in a sentence: the agent knows it before it begins |
 | `research.model` | text |  | the model that reads the sources and finds what is still open (default: the default one) |
 | `memory` | list of text |  | kinds of memory it uses (default: every kind there is, for an agent people talk to) |
 | `guarantees` | settings |  | what its model sees of the data |
@@ -135,6 +143,10 @@ What every agent has.
 | `limits.wall_seconds` | number | `900` | seconds a question may take, the whole team's work together; then it answers with what it has |
 | `limits.cost` | number |  | what the model calls of a question may cost, the whole team's together, in the project's currency (each model needs its `price`); then the person is asked whether to go on |
 | `limits.tokens` | whole number |  | the same limit in tokens, those read and those written together |
+| `limits.tools` | map |  | calls of single tools for one request, `{web_search: 6}`; several names, separated by commas, share one limit. More are not made, and the agent works with what it holds |
+| `role` | `assistant` |  | `assistant`: the one agent that each person has for everything. It has one lasting chat with each (`GET /assistant`), and hands longer work on where `channels.long_work` says so |
+| `directs` | list of text |  | agents it may give a piece of work in a chat of its own, with the tool `open_thread`; `own`: also those the person made (default: itself) |
+| `hands_on_to` | list of text |  | agents it may give a person's question to, as it stands, who then answer it in the same chat in its place (tool `hand_on`, there by itself) |
 | `ask_user` | true · false |  | may it stop to ask the person (default: orchestrators may) |
 | `approval` | list of text |  | tools that wait for the person's approval |
 | `labels` | map |  | names shown to people: `name` for the agent, a tool's name for a tool |
@@ -156,8 +168,9 @@ What a `kind: worker` agent has besides.
 | `kind` | `worker` | `worker` | does the work with its tools |
 | `report` | settings |  | what it hands back and how that is checked |
 | `report.schema` | any | `keystone.Report` | the report's model: `keystone.Report`, your own as pkg.mod:Class, or `text` for plain text |
-| `report.checks` | map | `{"references": "send_back", "figures": "send_back", "names": "send_back", "caveats": "send_back", "claims": "send_back", "comparisons": "send_back", "addresses": "send_back"}` | as for an answer |
+| `report.checks` | map | `{"references": "send_back", "figures": "send_back", "names": "send_back", "counts": "send_back", "caveats": "send_back", "claims": "send_back", "comparisons": "send_back", "addresses": "send_back", "done": "send_back"}` | as for an answer |
 | `report.attempts` | whole number | `2` | as for an answer |
+| `report.refused` | `mark` · `leave_out` | `mark` | as for an answer |
 | `report.rubric` | settings |  | as for an answer |
 | `report.rubric.criteria` | list of text · `{impl: pkg.mod:obj}` | required | one thing each, in plain words (`It says when the loan ends.`); also a rubric of keystone's by its name, your own as a markdown file, or a judge of your own as `{impl: pkg.mod:Judge}` |
 | `report.rubric.model` | text |  | the model that grades (default: the default model) |
@@ -183,8 +196,9 @@ What a `kind: orchestrator` agent has besides.
 | `answer` | settings |  | what it answers and how that is checked |
 | `answer.schema` | any | `keystone.Answer` | the answer's model: `keystone.Answer`, your own as pkg.mod:Class, or `text` for plain text |
 | `answer.parts` | list of `points` · `sections` · `key_figures` · `tables` · `next_steps` · `scope` |  | what an answer may hold besides its summary; `[]` for the summary alone. What the reader has to know, the caveats and what was not covered, always stays (default: every part) |
-| `answer.checks` | map | `{"references": "send_back", "figures": "send_back", "names": "send_back", "caveats": "send_back", "claims": "send_back", "comparisons": "send_back", "addresses": "send_back", "reconcile": "send_back", "rescoped": "send_back", "dates": "log", "plan": "send_back", "length": "log"}` | each check's mode: `send_back`, `log` or `off`; a list means those checks send back |
+| `answer.checks` | map | `{"references": "send_back", "figures": "send_back", "names": "send_back", "counts": "send_back", "caveats": "send_back", "claims": "send_back", "comparisons": "send_back", "addresses": "send_back", "reconcile": "send_back", "rescoped": "send_back", "done": "send_back", "dates": "log", "plan": "send_back", "length": "log"}` | each check's mode: `send_back`, `log` or `off`; a list means those checks send back |
 | `answer.attempts` | whole number | `2` | how often an answer is sent back before it goes out with what is wrong written under it |
+| `answer.refused` | `mark` · `leave_out` | `mark` | what becomes of what is still refused after that: `mark` writes under the answer what is not certain, `leave_out` takes those sentences out, and the answer says how many went |
 | `answer.max_chars` | whole number | `6000` | the longest answer the `length` check lets pass; null: any |
 | `answer.rubric` | settings |  | what a good answer has, graded by another model; a list means those criteria |
 | `answer.rubric.criteria` | list of text · `{impl: pkg.mod:obj}` | required | one thing each, in plain words (`It says when the loan ends.`); also a rubric of keystone's by its name, your own as a markdown file, or a judge of your own as `{impl: pkg.mod:Judge}` |
@@ -273,10 +287,14 @@ Agents here that other agents may call over A2A, each as the person who asks.
 | `model` | text |  | the model that writes them (default: the agent's own) |
 | `effort` | `low` · `medium` · `high` |  | how hard that model thinks; `low` is faster (default: as its own settings say) |
 | `attempts` | whole number | `3` | how often a draft is sent back before it is given up |
+| `checks` | map |  | checks each draft goes through besides ours, by name, such as one of your own: `send_back`, `log` or `off` |
+| `guide` | text |  | what everyone who writes a file is told, whatever its kind: your house style |
 | `max_rows` | whole number | `100000` | rows of one exported list |
 | `theme` | settings |  | colours, fonts and paper |
 | `theme.accent` | text | `#1757ac` | colour of headings and rules |
 | `theme.palette` | list of text | `["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]` | colours of a chart's series, in order; neighbours must be told apart by colour-blind readers too |
+| `theme.gain` | text | `#00805a` | colour of a chart's bars above zero, for columns that the pack's labels.yaml calls `signed` |
+| `theme.loss` | text | `#cf3f4f` | and of those below zero |
 | `theme.font` | text |  | a TrueType file for all text (default: one found on this machine that covers most scripts of Europe) |
 | `theme.bold_font` | text |  | its bold cut |
 | `theme.page` | `a4` · `letter` | `a4` | paper of reports |
@@ -330,6 +348,7 @@ By name. One named model. `provider` is any `init_chat_model` provider (openai, 
 | `<name>.retries` | whole number | `2` | how often a call is asked again when the server can't be reached or is busy |
 | `<name>.max_in_flight` | whole number | `48` | calls at once to this model's server; models on one server share its queue |
 | `<name>.when_busy` | whole number | `16` | calls at once while the server is busy or doesn't say (a server of your own; others are never asked) |
+| `<name>.beside_talk` | whole number |  | calls at once of all other work while somebody talks with an agent, so that they hear it soon (default: no limit of its own; what is spoken goes first in any case) |
 | `<name>.busy_at` | whole number | `48` | requests running on the server, anyone's, from which it counts as busy |
 | `<name>.load_label` | text |  | text that marks this model's lines in the server's `/metrics`, where one address serves several models |
 | `<name>.reasoning` | `keep` · `drop` | `keep` | send the model its own reasoning again within a question, or drop it |
@@ -337,7 +356,7 @@ By name. One named model. `provider` is any `init_chat_model` provider (openai, 
 | `<name>.effort_params` | map |  | what each effort adds to the request, for a server of your own; without it an effort changes nothing there, and short looks (`low`: the router, the order of what a search found) take as long as an answer |
 | `<name>.context_tokens` | whole number · `auto` | `auto` | the window; `auto` asks the server |
 | `<name>.adapter` | `auto` · `local` · `none` | `auto` | the adapter for local models; `auto`: for a server of your own |
-| `<name>.priority` | `interactive` · `background` | `interactive` | its place in the queue |
+| `<name>.priority` | `talking` · `interactive` · `thread` · `background` | `interactive` | its place in the queue |
 | `<name>.price` | settings |  | what a million tokens cost; without it tokens are counted and no money is shown |
 | `<name>.price.read` | number | required | a million tokens of what it is given |
 | `<name>.price.cached` | number |  | of those, a million its cache held (default: as read) |
@@ -428,6 +447,24 @@ Evals: `keystone eval` runs cases against the project's agents.
 | `pictures.parallel` | whole number | `4` | pages looked at at once |
 | `pictures.dpi` | whole number | `150` | how finely a page is drawn |
 
+## folder
+
+| Setting | Takes | Default | Meaning |
+|---|---|---|---|
+| `dir` | text | `var/folders` | where the folders are kept, relative to the project |
+| `max_bytes` | whole number | `25000000` | size of one file |
+| `max_files` | whole number | `500` | files one person may have |
+| `max_total_bytes` | whole number | `500000000` | size of all files of one person |
+| `show_chars` | whole number | `12000` | text of a file an agent sees at once; the rest is held |
+| `read` | settings |  | what reading one file may cost |
+| `read.max_pages` | whole number | `300` | pages or slides read; the rest is named as left out |
+| `read.max_rows` | whole number | `50000` | rows kept of each table; a cut table says so |
+| `read.max_cells` | whole number | `1000000` | cells kept of all tables of one file together |
+| `read.max_tables` | whole number | `50` | tables read of one file |
+| `read.max_unpacked_bytes` | whole number | `300000000` | size of an Office file once unpacked |
+| `read.seconds` | number | `60` | time for one file |
+| `read.memory_mb` | whole number | `2048` | memory for one file |
+
 ## improve
 
 How agents learn from their mistakes: `keystone improve`.
@@ -463,7 +500,7 @@ How agents learn from their mistakes: `keystone improve`.
 | `own.<name>.ask` | text |  | a question that an agent answers for the person, checked like any answer. It costs a run for each brief |
 | `own.<name>.agent` | text |  | with `ask`: which agent (default: the entry agent) |
 | `own.<name>.only_changed` | true · false | `false` | with `ask`: left out while nothing its answer rests on is another than in the last brief that had it |
-| `own.<name>.code` | `{impl: pkg.mod:obj}` |  | `{impl: pkg.mod:make}`: `make()` gives a function (person, look) -> a text, a list of lines, or None when there is nothing to say; `look` has `since`, `now` and `zone` |
+| `own.<name>.code` | `{impl: pkg.mod:obj}` |  | `{impl: pkg.mod:make}`: `make()` gives a function (person, look) -> a text, a list of lines, or None when there is nothing to say; `look` has `since`, `now`, `zone`, `names` and `preferences`, what the person set |
 | `titles` | map |  | other titles for keystone's own sections |
 | `lines` | whole number | `8` | lines in one section; the rest is counted |
 | `seconds` | number | `120` | how long one section may take; one that takes longer is named and left out |
@@ -475,6 +512,8 @@ How agents learn from their mistakes: `keystone improve`.
 | `open_threads` | `allow` · `ask` · `never` | `allow` | whether an agent with the tool `open_thread` may start work in a chat of its own: by itself, after the person's yes, or not |
 | `open_channels` | `allow` · `ask` · `never` | `ask` | the same for new channels, with the tool `open_channel` |
 | `threads_per_question` | whole number | `5` | chats one question may open |
+| `tell_when_done` | true · false | `false` | the person is told when work that an agent gave away has ended: a standing agent that code sets up reads the result and says what came of it. The agent that gives work away needs the tool `work_status` |
+| `long_work` | `here` · `send_on` | `here` | `send_on`: an agent with `role: assistant` and the tool `open_thread` gives longer work a chat of its own. The first tools it calls for such a question are not run, nor those that take long by nature, and it is told to open one. What asks for longer work in other languages than English stands in the pack's words.yaml |
 | `most` | whole number | `50` | open channels a person may have |
 
 ## chat_apps
@@ -553,6 +592,17 @@ How agents learn from their mistakes: `keystone improve`.
 | `remind.every` | `day` · `workday` | `workday` | the days they come on |
 | `breaks_through` | list of text | `["brief"]` | what is sent at once in a person's quiet hours too, by `kind` or `kind.what`, as `[brief, standing.trouble]` (default: the brief, whose time they chose themselves). What else happens then is sent together when they end (`preferences.quiet_hours`) |
 
+## own_agents
+
+| Setting | Takes | Default | Meaning |
+|---|---|---|---|
+| `entry` | text |  | the agent of the project that stands for all that people make: theirs have some of its tools and all of its checks (default: the first entry agent) |
+| `most` | whole number | `10` | agents a person may make |
+| `instructions_chars` | whole number | `4000` | how long the instructions of one may be |
+| `team` | true · false | `false` | a person can do without agents of the project's team, and have them back: `DELETE` and `PUT /team/{id}` |
+| `dir` | text | `var/own-agents` | folder for the files given to them, relative to the project |
+| `max_files` | whole number | `50` | files that one may have; how large they may be is said under `files` |
+
 ## preferences
 
 | Setting | Takes | Default | Meaning |
@@ -609,7 +659,7 @@ How agents learn from their mistakes: `keystone improve`.
 | `sending` | settings |  | what sending is held to |
 | `sending.sends_per_hour` | whole number | `30` | mails and invitations a person may send in an hour |
 | `sending.recipients_most` | whole number | `20` | people one draft may go to |
-| `sending.files_mb` | number | `3` | megabytes the files of one mail may have together; Gmail and Microsoft 365 take little more this way |
+| `sending.files_mb` | number | `3` | megabytes the files of one mail may have together; Microsoft 365 takes about 2 this way, whatever is set here |
 | `sending.allowed_domains` | list of text |  | domains that may be written to; none: all of them |
 | `sending.draft_hours` | whole number | `72` | a draft older than this is looked over and saved again before it goes |
 | `reading` | settings |  | what the agents' tools read at once |
@@ -629,7 +679,7 @@ How agents learn from their mistakes: `keystone improve`.
 
 | Setting | Takes | Default | Meaning |
 |---|---|---|---|
-| `machine` | `docker` · `ssh` · `{impl: pkg.mod:obj}` | `docker` | `docker`: a container of its own for each person, which we start; `ssh`: servers you give; or your own `Machine` |
+| `machine` | `docker` · `ssh` · `ready` · `{impl: pkg.mod:obj}` | `docker` | `docker`: a container of its own for each person, which we start; `ssh`: servers you give; `ready`: containers you start with compose, which we give to one person after another, so that this service needs no rights on Docker; or your own `Machine` |
 | `docker` | settings |  | how the container is run |
 | `docker.binary` | text | `docker` | `docker`, or `podman` |
 | `docker.runtime` | text |  | `runsc` (gVisor) puts a second kernel between the code and the host: use it when people outside your team can reach the agent |
@@ -645,6 +695,9 @@ How agents learn from their mistakes: `keystone improve`.
 | `ssh.key` | text |  | path of the private key (default: what `ssh` would use) |
 | `ssh.known_hosts` | text |  | file with the servers' own keys (default: ~/.ssh/known_hosts). A server that is not in it is refused |
 | `ssh.program` | text | `ssh` | the OpenSSH client |
+| `ready` | settings |  | where those are that stand ready |
+| `ready.folder` | text | `/run/computers` | where this service sees the folders it shares with them: one for each computer |
+| `desktop` | true · false | `false` | the person finds a dock on the screen with the browser, the files and a terminal, also before an agent has opened anything |
 | `per` | `person` · `chat` | `person` | `person`: one that stays, with its files and sign-ins, for all chats of a person; `chat`: a new one for each chat. Somebody who hasn't said who they are always gets one for the chat |
 | `name` | text |  | what these computers are found by again (default: the project's folder). Give one if the project may move, as it does when each release has a folder of its own: else everybody starts with a new computer |
 | `folder` | text | `var/computers` | where the way to the network of each container lies |
@@ -656,6 +709,8 @@ How agents learn from their mistakes: `keystone improve`.
 | `act_on` | list of text |  | sites where agents type and click without asking the person first |
 | `confirm` | `site` · `never` | `site` | `site`: the person is asked once per chat for each site before an agent types or clicks there |
 | `always_ask` | list of text | `["buy", "pay", "order", "purchase", "checkout", "subscribe", "book", "send", "submit", "post", "publish", "delete", "remove", "confirm", "sign", "transfer"]` | words in the name of a button or link that wait for the person's yes each time, on every site; add those of the languages your people use |
+| `captchas` | `person` · `ask` · `agent` | `person` | what asks for a human on a page: `person` does it, with the computer handed over; `ask`: the agent may try once the person says so; `agent`: it tries by itself, and hands over when it doesn't get through. Some sites forbid that and close accounts for it |
+| `signs_in` | `form` · `person` · `never` | `form` | how a person gives a password or a code: `form`: they type it into your app, and it goes past the agent into the page; `person`: they take the computer in hand and type it into the page itself; `never`: what needs a sign-in is left alone, and nobody is asked for one |
 | `pages` | whole number | `40` | addresses one question may open |
 | `page_chars` | whole number | `16000` | of a page, what an agent sees at once |
 | `command_s` | whole number | `300` | the longest a command of the terminal may take |
@@ -710,6 +765,22 @@ How agents learn from their mistakes: `keystone improve`.
 | `summary.prompt` | text |  | its own instructions, with `{messages}` where the messages go |
 | `small_list_rows` | whole number | `25` | a list of up to this many rows is shown whole |
 
+## depth
+
+By name. What is different for the agent that is asked and for its whole team.
+
+| Setting | Takes | Default | Meaning |
+|---|---|---|---|
+| `<name>.effort` | `low` · `medium` · `high` |  | how hard their models think (default: as each agent says) |
+| `<name>.limits` | settings |  | what one run of each may use; only what stands here changes |
+| `<name>.limits.tool_calls` | whole number | `60` | tool calls the agent may make for one request; then it answers with what it has |
+| `<name>.limits.model_calls` | whole number | `40` | the same for its model calls |
+| `<name>.limits.wall_seconds` | number | `900` | seconds a question may take, the whole team's work together; then it answers with what it has |
+| `<name>.limits.cost` | number |  | what the model calls of a question may cost, the whole team's together, in the project's currency (each model needs its `price`); then the person is asked whether to go on |
+| `<name>.limits.tokens` | whole number |  | the same limit in tokens, those read and those written together |
+| `<name>.limits.tools` | map |  | calls of single tools for one request, `{web_search: 6}`; several names, separated by commas, share one limit. More are not made, and the agent works with what it holds |
+| `<name>.words` | text |  | told to them with the question: what to read besides, and what to look for. This changes an answer more than longer thinking does |
+
 ## memory
 
 | Setting | Takes | Default | Meaning |
@@ -739,7 +810,12 @@ How agents learn from their mistakes: `keystone improve`.
 | `past_chats.hits` | whole number | `10` | answers a search brings back |
 | `past_chats.answer_chars` | whole number | `2000` | of each answer, what a search shows |
 | `past_chats.keep_days` | whole number |  | days an answer is kept (default: until deleted) |
+| `notebook` | settings |  | a notebook that each agent people talk to keeps of its own work, `{}` for the defaults (default: none) |
+| `notebook.enabled` | true · false | `true` | false: this kind is neither kept nor read |
+| `notebook.most` | whole number | `15` | lines one agent keeps for one person; it reads all of them always |
+| `notebook.max_chars` | whole number | `240` | the longest line |
 | `kinds` | map |  | kinds of your own by name: `{impl: pkg.mod:Kind, config: {...}}` |
+| `never` | map |  | what is never remembered, whoever asks: a name for it, as the person reads it, and a regular expression that finds it (upper and lower case are the same): `{what you own: '\b(own\|hold)\b.*\bshares\b'}` |
 | `confirm` | `ask` · `own_words` · `never` | `ask` | whether the person is asked before an agent keeps something: always (`ask`), only for what their own words don't say (`own_words`; a meaning is always asked about), or `never` |
 
 ## sandbox
@@ -816,6 +892,7 @@ How agents learn from their mistakes: `keystone improve`.
 | `feedback` | settings |  | thumbs, notes and problem reports on answers |
 | `feedback.readers` | list of text |  | roles that may read reported and badly rated answers of everybody (none: nobody may) |
 | `feedback.keep_days` | whole number | `90` | days an answer and its scores are kept |
+| `feedback.tell_agents` | true · false | `false` | what a person writes against an answer goes along with their next question in that chat |
 | `judges` | settings |  | models that grade a share of the runs |
 | `judges.rules` | list of text · `{impl: pkg.mod:obj}` | required | built-in ones by name (faithful, answers, in_scope, satisfied), files of your own, or `{impl: pkg:Judge}` |
 | `judges.sample` | number | `0.25` | the share of runs each rule grades |
@@ -838,6 +915,7 @@ How agents learn from their mistakes: `keystone improve`.
 | Setting | Takes | Default | Meaning |
 |---|---|---|---|
 | `may_allow` | list of text |  | the tools a person may let agents use without asking each time (`send_note`, `calendar_*`). Asking about a tool, or ruling it out, is always theirs to choose |
+| `from_chat` | true · false | `false` | a rule the person says in a chat ("never delete anything without asking", in English) counts there at once, and is offered to them as a standing rule. It can only make things stricter |
 | `most` | whole number | `100` | rules a person may have |
 
 ## server
@@ -855,9 +933,11 @@ How agents learn from their mistakes: `keystone improve`.
 | `max_question_chars` | whole number | `20000` | length of one question; a longer one is refused, never cut |
 | `title_model` | text |  | the model that names chats, from their first questions (default: the default model); `off`: a chat is called by its first question |
 | `search_chats` | true · false | `false` | people can find their chats by what was said in them; questions and answers are kept once more for it |
+| `routes` | list of text |  | routes of your own on this server: import paths of functions that take the app and the Keystone |
 | `limits` | settings |  | what one person may ask of the server; with a database, of all servers together |
 | `limits.requests_per_minute` | whole number |  | requests a person may send in a minute, all at once or spread (default: any number) |
 | `limits.runs_at_once` | whole number |  | questions of one person that are worked on at the same time, in all their chats (default: any number) |
+| `limits.kept_for_person` | whole number | `0` | of these, places that threads opened by an agent never take, so that the person can always ask (they wait for a place meanwhile) |
 | `pages` | settings |  | how small web apps made in a chat are shown |
 | `pages.url` | text |  | address of another host that leads to this server too, such as https://pages.example.org: small web apps are then shown there and nowhere else (default: this server's own) |
 | `pages.framed_by` | list of text |  | web origins that may show them in a frame (default: this server's own and `server.cors_origins`; none of them: only a tab of their own shows them) |
@@ -899,9 +979,18 @@ How agents learn from their mistakes: `keystone improve`.
 | `tries` | whole number | `3` | how often a run that fails is tried |
 | `tell_failures_after` | whole number | `3` | looks and scheduled runs in a row that go wrong before their person is told |
 | `run_minutes` | number | `30` | the longest one run may take |
+| `answer_hours` | number | `72` | how long a run that asked its person waits for the answer (only those that may ask: `asks: true`) |
+| `pause_unread` | whole number |  | pause a standing agent when its person has looked at none of the last so many pieces of news it told them (default: never) |
+| `unread_days` | number | `5` | with `pause_unread`: only when they have looked at nothing it told for at least so many days, so that a busy weekend stops nothing |
 | `keep_days` | whole number | `90` | how long runs, news and what is done are kept |
 | `look_seconds` | number | `10` | how often the clock is looked at |
 | `triggers` | map |  | triggers of your own: a name and the import path of a `keystone.standing.Trigger` |
+| `feeds` | map |  | what people can follow all the time, by name: `{impl: pkg.mod:make}`, where `make()` gives a `keystone.standing.Feed`. With one there is the trigger `updates` |
+| `most_a_day` | whole number | `8` | runs that `updates` starts for one standing agent in a day; what comes after that is told together later, and only what is pressing at once |
+| `webhooks` | true · false | `false` | the trigger `webhook`: other systems wake a standing agent with a signed `POST /hooks/{id}` |
+| `needs` | map |  | checks of your own for what a standing agent `needs` before it works, by name: `make()` gives `async (person, what) -> str \| None`, what is missing in words. `page` and `account` are there |
+| `fewer` | true · false | `false` | `POST /standing/news/{id}/fewer`: a person says under a piece of news that they want fewer like it; its agent leaves such things out, and stays silent when nothing else is new |
+| `try_run` | true · false | `false` | people can try a standing agent out: `POST /standing/{id}/try` lets it work once, notes what it would change or send instead of doing it, and says so |
 | `notify` | `{impl: pkg.mod:obj}` |  | `{impl: pkg.mod:make}`: `make()` gives what is called with each piece of news and its standing agent: send mail or push from there. The news is listed either way |
 
 ## storage
@@ -939,6 +1028,7 @@ How agents learn from their mistakes: `keystone improve`.
 | `languages` | list of text |  | languages people speak here, as codes: `[en, de]` (default: any the model knows) |
 | `terms` | list of text |  | names and words the model should expect to hear, beside those of the pack's glossary |
 | `answers` | settings |  | how a spoken question is answered |
+| `answers.in_parts` | true · false | `true` | in a call, each sentence is said as soon as it is written and checked, while the next is written; should the whole answer turn out otherwise, the call says that it corrects itself (false: once all of it is there) |
 | `answers.sentences` | whole number | `3` | sentences at the start of the answer that are read aloud |
 | `answers.effort` | `low` · `medium` · `high` |  | how hard the models think, where a model has `effort_params` for it: `low` answers sooner and makes more mistakes that no check finds, as a figure given to the wrong thing (default: as each agent says) |
 | `answers.tools_off` | list of text |  | tools no agent of the team has for such a question, as ones that take long: `[make_artifact, run_code]` |
@@ -949,6 +1039,7 @@ How agents learn from their mistakes: `keystone improve`.
 | `calls.tell_after_seconds` | number | `10` | quiet after which a caller is told what is going on; each time it takes half as long again |
 | `calls.model` | text |  | the model that says what words mean that are spoken while agents work: stop, a different question, something to add, or nothing (default: the default model) |
 | `calls.approvals` | true · false | `false` | an action may be approved by voice, once it was read out to its end and with one of `lines.<language>.yes`; false: only in the chat |
+| `calls.agents` | list of text |  | who can be called, of the agents people talk to (default: each of them); a call to another is refused |
 | `calls.lines` | settings by name |  | what a call says by itself, for each language, each line in the place of ours: `{en: {stopped: Stopped.}}` (there are some for en, de, fr and es; in any other language it says none unless you write them) |
 | `calls.lines.<name>.working` | list of text |  | a question was heard and is worked on; one of these, a different one each time |
 | `calls.lines.<name>.still` | list of text |  | the work goes on for long and nothing new can be told of it |
@@ -956,6 +1047,7 @@ How agents learn from their mistakes: `keystone improve`.
 | `calls.lines.<name>.stopped` | text |  | they had the work stopped |
 | `calls.lines.<name>.noted` | text |  | what they said goes to the agent that works |
 | `calls.lines.<name>.failed` | text |  | the question could not be answered; why stands in the chat |
+| `calls.lines.<name>.corrected` | text |  | the whole answer is another than what they heard of it so far |
 | `calls.lines.<name>.not_here` | text |  | something waits for them that is not decided by voice |
 | `calls.lines.<name>.typed` | text |  | the agent's browser needs something only they may type, such as a password |
 | `calls.lines.<name>.either` | text |  | between the last two options of a question: `or` |
@@ -964,6 +1056,8 @@ How agents learn from their mistakes: `keystone improve`.
 | `calls.lines.<name>.refused` | text |  | they refused it |
 | `calls.lines.<name>.yes` | list of text |  | the only words that approve an action, so none that slip out: `yes, do it` |
 | `calls.lines.<name>.no` | list of text |  | words that refuse it; anything else leaves it for the chat |
+| `calls.lines.<name>.stop` | list of text |  | words that stop the work or the voice, known without asking a model |
+| `calls.lines.<name>.listening` | list of text |  | words of somebody who only listens; what is being said goes on |
 | `calls.most` | whole number | `1` | calls one person may have at once; a new one ends the oldest |
 | `calls.most_minutes` | number | `30` | how long one call may last |
 | `calls.quiet_minutes` | number | `5` | a call ends when nobody spoke and nothing worked for so long |
@@ -992,7 +1086,10 @@ How agents learn from their mistakes: `keystone improve`.
 | `search.fallback[].timeout` | number | `20` | seconds |
 | `fetch` | settings |  | what `fetch_page` may read |
 | `fetch.sites` | list of text |  | domains (and their subdomains) whose addresses the model may write itself, in answers too |
-| `fetch.blocked_sites` | list of text |  | domains (and their subdomains) never read, not even through a redirect |
+| `fetch.blocked_sites` | list of text |  | domains (and their subdomains) closed to agents: not read, not even through a redirect, left out of what a search finds, and not opened by their browser. A person who has the computer in hand may open them |
+| `fetch.robots` | true · false | `false` | reads only what a site's robots.txt lets this reader open |
+| `fetch.user_agent` | text | `keystone-agents` | the name the reader gives itself, and is meant by in a robots.txt: my-library/1.0 (+https://…) |
+| `fetch.agreed_sites` | list of text |  | domains (and their subdomains) that agreed to be read, whatever their robots.txt says |
 | `fetch.max_pages` | whole number | `20` | pages one question may read, over all its agents |
 | `fetch.allow_networks` | list of text |  | private networks that may be read, as CIDR (an intranet); all others are refused |
 | `fetch.max_bytes` | whole number | `3000000` | size of one page |

@@ -86,7 +86,9 @@ The client may send `{"type": "hush"}` (be silent, keep working) and `{"type": "
 
 - **They are done when they are quiet for `pause_seconds` (0.7).** What they said is written down at every pause, so it is there at once when the pause turns out to be the end.
 - **They hear at once that they were heard**, by a short line that was made before the call. After ten seconds of work they hear what goes on, then seldom, and never the same line twice in a row.
-- **The answer is spoken as soon as it is checked**, a sentence at a time while the next is made.
+- **A sentence is spoken as soon as it is checked**, while the rest of the answer is still written (`voice.answers.in_parts`). Early goes only what can be checked by itself: its references, figures, names and dates. A sentence that compares ("the most", "fewer than") waits for the whole answer, and so does everything after it. So does an answer in plain text until a sentence cites something that was read, and every answer that a grader looks at first. When a draft is sent back, its writer is told what was heard already.
+- **It corrects itself** when the whole answer says something else than what they heard: "Let me correct that.", then the whole opening. Not for a date or a doubled word that is gone. A sentence they heard is not left out later because a claim about it could not be confirmed: the answer on the screen then says that it is not fully checked.
+- **Titles of tables and lists are not read out**, and a day that was said is not said again before the next time of that day.
 - **When they speak, the call is silent at once.** If no words come of it (a cough, a door), it goes on where it was, from the word it broke off in. The same if it hears its own voice, or a "mm-hmm". It stops for nothing only once in each answer: after that it waits for words. Else what was not said is forgotten, and the agent is told how much of its last answer they heard.
 - **What they say while agents work** is looked at by a model, in one short step:
 
@@ -97,12 +99,12 @@ The client may send `{"type": "hush"}` (be silent, keep working) and `{"type": "
   | something to add, or the rest of their sentence | it goes to the working agent, as a message on the screen would | "Okay, I'll take that into account." |
   | nothing | nothing | nothing |
 
-  When the model is not sure or does not answer within six seconds, it counts as something to add. If the agent could not read it any more, it is asked as the next question. So nothing they say is lost, with one exception: one to three words that the call itself is just saying are taken for its echo. A loudspeaker's echo is often written down wrongly ("I'm on it" comes back as "I'm all"), so the model is also told what the call was saying while they spoke.
+  The words of the lines `stop` and `listening` ("stop", "never mind"; "okay", "thanks") are known without that model. When the model is not sure or does not answer within six seconds, it counts as something to add. If the agent could not read it any more, it is asked as the next question. So nothing they say is lost, with one exception: one to three words that the call itself is just saying are taken for its echo. A loudspeaker's echo is often written down wrongly ("I'm on it" comes back as "I'm all"), so the model is also told what the call was saying while they spoke.
 - **What begins on their screen is heard too**: a question typed in the same chat is answered in the call.
 
 ## Approvals and questions
 
-- **A question of an agent** is read out with its options, and answered in their own words.
+- **A question of an agent** is read out with its options, unless the question names them already, and answered in their own words.
 - **An action is not approved by voice** unless you say so with `voice.calls.approvals: true`. Even then only with one of the agreed phrases ("yes, do it"), once the whole action was read out, with every value it would run with. "Yes", "okay", or the right words said before it was read to its end, change nothing: the action stays in the chat, and the call says so.
 - An action goes to the screen without being read out when it can't be told by ear: a link, a table, long text, several actions at once.
 - **Passwords and codes** are never asked for or taken by voice.
@@ -128,6 +130,8 @@ voice:
 | `working` | a question was heard; one of them |
 | `still`, `asking` | agents still work; `asking` names the member at work: `{member}` |
 | `stopped`, `noted`, `failed` | the run was stopped, a message was taken, something went wrong |
+| `corrected` | the whole answer is another than what was heard of it |
+| `stop`, `listening` | not said but heard: words that stop it, and words of somebody who only listens |
 | `not_here`, `typed` | something waits on the screen: a decision, a password |
 | `to_approve` with `{yes}` and `{no}`; `yes`, `no`; `approved`, `refused` | approving by voice. Without `yes` and `to_approve` in a language, nothing is approved aloud in it |
 | `either` | the word before the last option: "or" |
@@ -143,6 +147,7 @@ voice:
 | `model` | the default model | says what is meant by words spoken while agents work. A small one does |
 | `approvals` | false | see above |
 | `lines` | ours | see above |
+| `agents` | each that people can ask | who can be called; another is refused (`403 call.not_this_agent`) |
 | `most` | 1 | calls one person may have; a new one ends the oldest |
 | `most_minutes`, `quiet_minutes` | 30, 5 | the longest call, and how long nobody may speak in one |
 | `ticket_seconds` | 60 | how long a ticket holds |
@@ -156,6 +161,8 @@ Measured on 36 spoken questions in English, German, French and Spanish, sent at 
 | the end of what they say | the first sound of a line | 0.9 s | 1.1 s |
 | the answer, checked | its first sound | 1.1 s | 2.4 s |
 | the end of what they say | the first sound of the answer | 9.2 s | 21 s |
+
+That was before sentences were spoken while the rest is written. What this brings, measured on eight spoken questions to the festival in `demo/` with `qwen3.8-flash-next` thinking as usual, four calls at a time, each once (2026-12-26): in four of them the voice had its first sentence 2.1 to 4.5 seconds before the whole answer was checked. In the other four it gained less than 0.1 seconds. The voice was a stand-in that takes 0.3 seconds, so the times above were not measured again.
 
 The last row is mostly the time your agents take. When somebody spoke into an answer, the call was silent 0.13 to 0.23 s after they began (three calls). A slow network adds its own delay to all of these.
 

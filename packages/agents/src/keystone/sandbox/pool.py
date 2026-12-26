@@ -24,13 +24,13 @@ from pydantic import BaseModel
 
 from keystone.core.errors import described
 from keystone.core.events import Event, send
+from keystone.core.shell import SandboxError
 from keystone.models import ModelQueue
 from keystone.sandbox.config import FILES, ROLE, SandboxConfig
 from keystone.sandbox.harness import Harness, SandboxGoneError
 from keystone.sandbox.lease import Lease
 from keystone.sandbox.life import Cause, answers, ended, started
 from keystone.sandbox.places import Place, PlaceState, best
-from keystone.sandbox.shell import SandboxError
 
 log = logging.getLogger("keystone.sandbox")
 LOOK_S = 20.0

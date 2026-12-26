@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException
 from keystone.core.errors import KeystoneError, NotFoundError
 from keystone.core.principal import Principal, kept_person, thread_key
 from keystone.core.question import actions_of
+from keystone.core.state import IN_PARTS
 from keystone.server.capabilities import CALLS, STEERING, features_on, require
 from keystone.server.chat_state import public_chat, stop_waiting
 from keystone.server.errors import Refused, checked_text, no_model
@@ -108,6 +109,8 @@ class _Heard:
         data = event.value.get("data") or {}
         if event.name == "keystone.delegation.started":
             return News("member", self.label(data["member"]))
+        if event.name == "keystone.answer.part":
+            return News("part", data["text"])
         if event.name == "keystone.answer":
             self.answer = data["text"]
         elif event.name == "keystone.steer.unread" and data["text"] in self.added:
@@ -119,12 +122,12 @@ class ChatWork:
     """`voice.Work` on a chat of a person."""
 
     def __init__(self, app: FastAPI, starts: Starts, reach: Reach, person: Principal, *, agent: str, thread_id: str,
-                 incognito: bool = False) -> None:
+                 incognito: bool = False, in_parts: bool = False) -> None:
         self.app, self.starts, self.reach, self.runs = app, starts, reach, starts.runs
         self.keystone: Keystone = starts.keystone
         self.person, self.agent, self.thread_id = person, agent, thread_id
         self.thread = thread_key(person, thread_id)
-        self.incognito = incognito
+        self.incognito, self.in_parts = incognito, in_parts
         self.signed_out = asyncio.Event()
         self._run: Run | RunRecord | None = None
         self._begun = asyncio.Event()
@@ -238,7 +241,7 @@ class ChatWork:
                      resume: list[ResumeEntry] | None = None) -> None:
         self._run = await self.starts.asked(self.agent, person, run_input(
             self.thread_id, f"call-{uuid.uuid4().hex}", *messages, resume=resume,
-            props={SPOKEN: True, "incognito": self.incognito, **(props or {})}))
+            props={SPOKEN: True, IN_PARTS: self.in_parts, "incognito": self.incognito, **(props or {})}))
         self._begun.set()
 
     async def _waits(self) -> list[dict[str, Any]]:

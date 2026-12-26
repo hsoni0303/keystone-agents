@@ -125,7 +125,9 @@ class ConfiguredModels:
                 busy = busy_check(config.base_url, min(c.busy_at for c in here), config.load_label) \
                     if config.is_local and config.base_url else None
                 self._queues[server] = ModelQueue(min(c.max_in_flight for c in here), busy=busy,
-                                                  when_busy=min(c.when_busy for c in here) if busy else None)
+                                                  when_busy=min(c.when_busy for c in here) if busy else None,
+                                                  beside_talk=min(beside) if (beside := [
+                                                      c.beside_talk for c in here if c.beside_talk]) else None)
             return self._queues[server]
 
     def health(self, name: str | None = None) -> Health | None:

@@ -4,15 +4,18 @@ gets a view with every figure as the reference to write. Any area that makes dat
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Collection, Iterable
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.types import Command
 
+from keystone.core.display import Display, as_moment
 from keystone.core.fencing import fence, is_fenced, without_hidden
 from keystone.core.ids import kind as result_kind
 from keystone.core.pack import with_empty
@@ -22,6 +25,7 @@ from keystone.core.results import ListInfo, Result
 from keystone.core.run import RunContext
 from keystone.core.sources import outside_sources
 from keystone.core.tooling import meta_of
+from keystone.core.units import is_number
 from keystone.core.views import SMALL_ROWS, DataToModel, as_text, model_view
 
 NOT_DONE = "not_done"
@@ -33,16 +37,28 @@ LIST_TOTAL_KEYS = ("total", "total_count", "count_total", "total_rows")
 
 def list_infos(value: Any, measures: Collection[str] = ()) -> dict[str, ListInfo]:
     """Lists in a tool's output and whether they are whole: a sibling `total` (or `truncated`) tells, unless that key
-    is one of `measures` (a field with a unit, such as a money total)."""
+    is one of `measures` (a field with a unit, such as a money total). With `ranked_by` beside it ("-loans": the most
+    first) the tool gives the first rows of a whole list on purpose."""
     infos: dict[str, ListInfo] = {}
     if not isinstance(value, dict):
         return infos
+    ranked_by = value.get("ranked_by")
     total = next((value[k] for k in LIST_TOTAL_KEYS if k not in measures and isinstance(value.get(k), int)), None)
     truncated = bool(value.get("truncated") or value.get("has_more"))
     for key, item in value.items():
         if isinstance(item, list):
-            infos[key] = ListInfo(returned=len(item), total=total, truncated=truncated)
+            rows = None if total is None or _adds_up(item, total) else total
+            first = ranked_by if isinstance(ranked_by, str) and rows is not None and rows > len(item) else None
+            infos[key] = ListInfo(returned=len(item), total=rows, truncated=truncated, first=first)
     return infos
+
+
+def _adds_up(rows: list[Any], total: int) -> bool:
+    """Whether a total is what a column of the rows adds up to, and not how many rows there are."""
+    columns = {key for row in rows if isinstance(row, dict) for key, v in row.items() if is_number(v)}
+    return total != len(rows) and any(
+        math.isclose(math.fsum(row[key] for row in rows if isinstance(row, dict) and is_number(row.get(key))), total)
+        for key in columns)
 
 
 def cut_note(name: str, info: ListInfo) -> str:
@@ -53,11 +69,14 @@ def hold(ctx: RunContext, value: Any, *, kind: str = "tool", source: str | None 
          args: dict[str, Any] | None = None, units: dict[str, str] | None = None,
          meanings: dict[str, str] | None = None, lists: dict[str, ListInfo] | None = None,
          caveats: list[str] | None = None, fresh_at: datetime | None = None, verified: bool | None = None,
-         derived_from: Iterable[str] = (), outside: bool = False) -> Result:
+         derived_from: Iterable[str] = (), outside: bool = False, by_code: bool = False, as_of: str | None = None,
+         origin: str | None = None) -> Result:
     """Hold `value` in the run's result store, read by the pack's data rules; units and meanings default to its data
     dictionary.
     `derived_from` names the references it was made from: what comes from outside content stays outside content.
-    `outside` says the value itself is outside content though its kind isn't."""
+    `outside` says the value itself is outside content though its kind isn't, `by_code` that code a model wrote made it,
+    `as_of` which field holds the time its
+    figures are from, `origin` who published them."""
     sources = [found[0] for ref in derived_from if (found := find_result(ref, ctx.results)) is not None]
     from_outside = outside or any(s.outside for s in sources)
     if from_outside or result_kind(kind).outside:
@@ -79,10 +98,24 @@ def hold(ctx: RunContext, value: Any, *, kind: str = "tool", source: str | None 
                          ctx.display)
     read = [s.measured_at for s in sources if s.measured_at is not None]
     when = {"measured_at": min(read, default=None)} if sources or kind == "calculation" else {}
-    return ctx.results.add(kind, value, **when, source=source, args=dict(args or {}), units=found_units,
+    if as_of is not None and (said := _moment_at(value, as_of.split("."), ctx.display)) is not None:
+        when = {"measured_at": said}
+    return ctx.results.add(kind, value, **when, source=source, origin=origin, args=dict(args or {}), units=found_units,
                            periods=periods, meanings=found_meanings, lists=found_lists, caveats=notes,
                            fresh_at=fresh_at, verified=verified, from_outside=from_outside,
-                           from_code=any(not s.is_source for s in sources))
+                           from_code=by_code or any(not s.is_source for s in sources))
+
+
+def _moment_at(value: Any, path: list[str], display: Display) -> datetime | None:
+    """The time a field says, the oldest where it stands in several rows. A day counts from its first moment."""
+    if isinstance(value, list):
+        return min((at for item in value if (at := _moment_at(item, path, display)) is not None), default=None)
+    if path:
+        return _moment_at(value.get(path[0]), path[1:], display) if isinstance(value, dict) else None
+    if (said := as_moment(value)) is None:
+        return None
+    at = said if isinstance(said, datetime) else datetime(said.year, said.month, said.day)
+    return at if at.tzinfo is not None else at.replace(tzinfo=ZoneInfo(display.timezone))
 
 
 def heard(ctx: RunContext, source: str, where: str, text: str = "") -> None:
@@ -92,7 +125,11 @@ def heard(ctx: RunContext, source: str, where: str, text: str = "") -> None:
         hold(ctx, {"text": text, "from": where}, kind="text", source=source, lists={})
 
 
-def view_of(ctx: RunContext, result: Result, note: str = "") -> tuple[str, dict[str, Any]]:
+Shown = tuple[str, dict[str, Any]]
+"""What a tool gives back: the text the model reads, and what goes with it."""
+
+
+def view_of(ctx: RunContext, result: Result, note: str = "") -> Shown:
     """The model's view of a held result, with a `note` on how it was made, and the artifact naming it (for stubs and
     set-aside)."""
     spec = ctx.service("spec")
@@ -110,7 +147,7 @@ def fence_outside(text: str, result: Result) -> str:
     return fence(text, result.source or result.kind, result.kind) if result.outside else text
 
 
-def refused(text: str) -> tuple[str, dict[str, Any]]:
+def refused(text: str) -> Shown:
     """A data tool's refusal, in the (content, artifact) shape its successes have. `was_refused` knows it by its
     artifact."""
     return text.strip(), {NOT_DONE: True}
@@ -150,7 +187,8 @@ def _held_text(ctx: RunContext, tool: BaseTool, args: dict[str, Any], message: T
     if meta_of(tool).returns == "report" or not text.strip():
         return message.model_copy(update={"content": shown})
     first = next((" ".join(v.split()) for v in args.values() if isinstance(v, str) and v.strip()), "")
-    where = f"{tool.name}: {first[:WHERE_CHARS]}{'…' if len(first) > WHERE_CHARS else ''}" if first else tool.name
+    name = meta_of(tool).origin or tool.name.replace("_", " ").capitalize()  # a reader sees it as the source
+    where = f"{name}: {first[:WHERE_CHARS]}{'…' if len(first) > WHERE_CHARS else ''}" if first else name
     result = hold(ctx, {"text": text, "from": where}, kind="text", source=tool.name, args=args)
     ctx.emit("results.held", result_id=result.id, kind=result.kind, source=tool.name)
     note = f"\n{TEXT_NOTE.replace('ID', result.id)}" if re.search(r"\d", text) else ""
@@ -173,7 +211,7 @@ def captured(ctx: RunContext, tool: BaseTool, args: dict[str, Any], message: Too
             return _held_text(ctx, tool, args, message, text)
         value = {"text": text}
     result = hold(ctx, value, kind="tool", source=tool.name, args=args, units=meta.units, meanings=meta.meanings,
-                  outside=meta.outside,
+                  outside=meta.outside, as_of=meta.as_of, origin=meta.origin,
                   lists={k: ListInfo(returned=v.returned, total=v.returned) for k, v in list_infos(value).items()}
                   if meta.whole else None)
     content, held = view_of(ctx, result)

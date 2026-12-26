@@ -19,6 +19,7 @@ from keystone.agents.graphs import compiled_graph
 from keystone.agents.library import LibraryParts
 from keystone.agents.machines import used_parts
 from keystone.agents.middleware import middleware_of
+from keystone.agents.phases import hands_in_fields
 from keystone.agents.spending import Spending
 from keystone.agents.toolroom import crowded
 from keystone.agents.toolset import SWITCHED, named, tools_of
@@ -35,6 +36,7 @@ from keystone.context import (
 from keystone.context.after_question import Provider
 from keystone.context.config import Kind
 from keystone.core.check import team
+from keystone.core.depth import DepthSection
 from keystone.core.errors import NotFoundError
 from keystone.core.features import Features
 from keystone.core.pack import Pack
@@ -89,7 +91,12 @@ class Builder:
     extra_middleware: list[Extra] = field(default_factory=list)
     mcp: McpClient | None = None
     features: Features = field(default_factory=Features)
+    depths: DepthSection = field(default_factory=dict)
+    fresh: Callable[[], RunContext] | None = None
+    """Makes a context with what the project provides, for an agent that is used outside of a run."""
     _cache: dict[tuple[str, bool, str], Any] = field(default_factory=dict)
+    _at: dict[str, Builder] = field(default_factory=dict)
+    """This builder for each depth that was asked for."""
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def spec(self, name: str) -> AgentSpec:
@@ -108,12 +115,22 @@ class Builder:
     def edition(self, agents: dict[str, AgentSpec]) -> Builder:
         """This builder for other versions of the agents, with graphs of its own: a run that began goes on with the
         builder it began with, and finds the team it knew there."""
-        return replace(self, agents=agents, _cache={}, _lock=threading.Lock())
+        return replace(self, agents=agents, _cache={}, _at={}, _lock=threading.Lock())
+
+    def at(self, depth: str | None) -> Builder:
+        """This builder with the agents as they work at a step of `depth:`."""
+        if depth is None:
+            return self
+        with self._lock:
+            if depth not in self._at:
+                self._at[depth] = self.edition({n: self.depths[depth].on(spec) for n, spec in self.agents.items()})
+            return self._at[depth]
 
     def forget(self) -> None:
         """Drop cached graphs."""
         with self._lock:
             self._cache.clear()
+            self._at.clear()
 
     def config_for(self, spec: AgentSpec) -> ContextConfig:
         kind: Kind = "orchestrator" if isinstance(spec, OrchestratorSpec) else "worker"
@@ -205,13 +222,15 @@ class Builder:
         return PromptParts(
             kind=spec.kind, label=spec.label, description=spec.description, plain=spec.ends_in_text,
             parts=getattr(spec.ending, "parts", None),
+            fields=hands_in_fields(spec),
             base=read_prompt(spec.base_prompt, self.root),
             pack_prompt=pack.prompts.get("system") if pack else None,
             agent_prompt=read_prompt(spec.prompt, self.root) or (pack.prompts.get(spec.name) if pack else None),
             lessons=spec.lessons,
             definitions={h: pack.definitions[h] for h in (spec.definitions or []) if h in pack.definitions}
             if pack else {},
-            term_index=term_index(list(pack.glossary.terms)) if pack and pack.glossary.terms else None,
+            term_index=term_index(list(pack.glossary.terms)) if pack and pack.glossary.terms
+            and self.config_for(spec).glossary.define_tool else None,
             advised=spec.advisor is not None and self.features_for(spec).advisor,
             away=spec.mcp.server if spec.mcp and self.mcp and self.mcp.lacks(spec.mcp) else None,
             criteria=looked_for(spec, self.features_for(spec), self.root),

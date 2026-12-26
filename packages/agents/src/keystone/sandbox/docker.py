@@ -11,10 +11,10 @@ from collections.abc import Mapping
 from types import TracebackType
 from typing import Self
 
+from keystone.core.containers import ask_docker, not_started, sealed
+from keystone.core.shell import SandboxError, ShellSandbox
 from keystone.sandbox.config import Profile, SandboxDocker
-from keystone.sandbox.containers import ask_docker, not_started, sealed
 from keystone.sandbox.owner import SANDBOX
-from keystone.sandbox.shell import SandboxError, ShellSandbox
 
 WORK = "/work"
 HARNESS = "/harness"

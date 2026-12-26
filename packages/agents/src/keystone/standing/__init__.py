@@ -6,11 +6,13 @@ from keystone.standing.book import Draft, Edited, Notify, PersonAgain, Rules, St
 from keystone.standing.clock import Clock
 from keystone.standing.config import StandingConfig
 from keystone.standing.looking_back import LookBack, look_back_problems
+from keystone.standing.needs import NEEDS
 from keystone.standing.problems import standing_problems
 from keystone.standing.propose import proposed
 from keystone.standing.running import Ended, Runner
 from keystone.standing.triggers import TRIGGERS, Look, Seen, Trigger, kept_trigger
+from keystone.standing.updates import Feed, Update, Updates
 
-__all__ = ["TRIGGERS", "Cause", "Clock", "Draft", "Edited", "Ended", "Look", "LookBack", "Notify", "PersonAgain",
-           "Rules", "Runner", "Schedule", "Seen", "Standing", "StandingConfig", "Trigger", "kept_trigger",
-           "look_back_problems", "proposed", "standing_problems"]
+__all__ = ["NEEDS", "TRIGGERS", "Cause", "Clock", "Draft", "Edited", "Ended", "Feed", "Look", "LookBack", "Notify",
+           "PersonAgain", "Rules", "Runner", "Schedule", "Seen", "Standing", "StandingConfig", "Trigger", "Update",
+           "Updates", "kept_trigger", "look_back_problems", "proposed", "standing_problems"]

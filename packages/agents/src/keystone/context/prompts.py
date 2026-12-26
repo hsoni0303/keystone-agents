@@ -67,6 +67,9 @@ FINISH = {
                     "covered. If the check refuses it, correct every listed "
                     "problem in one edit_answer call.",
 }
+FIELDS_FINISH = ("Finish by calling submit_report with the fields it asks for, each in as few words as it takes, and "
+                 "nothing that they don't ask for. If the check refuses it, correct every listed problem in one "
+                 "edit_report call.\n- Only when nothing of the request is yours, call hand_off, before anything else.")
 HOLDS = {"key_figures": "the key figures by reference, ", "tables": "tables by list reference, "}
 """What the instruction to finish names of an answer's optional parts."""
 SUMMARY_ONLY = " Your answer is its summary: what the person has to know stands there, once."
@@ -91,6 +94,8 @@ class PromptParts:
     description: str = ""
     base: str | None = None
     plain: bool = False
+    fields: bool = False
+    """It hands in the fields of a phase and no report around them."""
     parts: list[str] | None = None
     """The optional parts its answer may hold; None for all."""
     pack_prompt: str | None = None
@@ -124,7 +129,8 @@ def assemble(parts: PromptParts) -> str:
         kind = parts.kind if parts.kind in BASE_PROMPTS else "worker"
         base = BASE_PROMPTS[kind].format(label=parts.label, description=parts.description, signs=SIGNS, scope=SCOPE,
                                          in_words=IN_WORDS,
-                                         finish=PLAIN_FINISH if parts.plain else _finish(kind, parts.parts))
+                                         finish=PLAIN_FINISH if parts.plain else FIELDS_FINISH if parts.fields
+                                         else _finish(kind, parts.parts))
     sections = [base.strip(), FENCE_RULE]
     sections += [p.strip() for p in (parts.pack_prompt, parts.agent_prompt) if p and p.strip()]
     if parts.lessons:

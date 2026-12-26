@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 from langchain_core.tools import BaseTool
 from pydantic import Field
 
 from keystone.core.errors import KeystoneError
-from keystone.core.question import NO_SAID, agreed
+from keystone.core.holding import refused
+from keystone.core.question import NO_SAID, agreed, without_yes
 from keystone.core.references import BRACED
 from keystone.core.run import current
 from keystone.core.tooling import Runtime, own_tool
@@ -55,28 +56,29 @@ def _keep(skills: Skills) -> BaseTool:
                 "the steps, in the person's words where they gave them. What holds every time: no figure, date or "
                 "result of today"))],
             runtime: Runtime,
-    ) -> str:
+    ) -> tuple[str, dict[str, Any]]:
         """Write down how the person wants a piece of work done from now on, when they ask you to do it this way every
         time or to remember it as a skill. They read it and say yes first. One of the same name is replaced."""
         ctx = current(runtime)
         try:
             if ctx.frame.depth > 0 or ctx.incognito:
-                return "Nothing is kept from here: " + ("this chat is incognito." if ctx.incognito else
-                                                        "only the agent the person talks to writes one down.")
+                return refused("Nothing is kept from here: " + (
+                    "this chat is incognito." if ctx.incognito else
+                    "only the agent the person talks to writes one down."))
             if BRACED.search(text):
-                return "Not kept: write what holds every time, without a figure of today."
+                return refused("Not kept: write what holds every time, without a figure of today.")
             said = skills.checked(name=name, when=when, text=text)
             before = next((s for s in await skills.all(ctx.principal)
                            if s.name.casefold() == said["name"].casefold()), None)
             agrees, answer = agreed(ctx, ctx.display.say(CHANGED if before else KEPT, **said), KEEP, NO_SAID,
                                     themselves=True)
             if not agrees:
-                return f"The person answered: {answer}. Nothing was kept."
+                return refused(f"Nothing was kept. {without_yes(answer, NO_SAID)}")
             kept = await (skills.change(ctx.principal, before.id, on=True, **said) if before else
                           skills.add(ctx.principal, **said))
         except KeystoneError as exc:
-            return f"Not kept: {exc.advice}"
+            return refused(f"Not kept: {exc.advice}")
         ctx.emit("skill.kept", id=kept.id, name=kept.name)
-        return f"“{kept.name}” is kept: it is followed from the person's next question on."
+        return f"“{kept.name}” is kept: it is followed from the person's next question on.", {}
 
-    return own_tool(keep_skill, needs_person=True)
+    return own_tool(keep_skill, holds=True, needs_person=True, does="remembers")

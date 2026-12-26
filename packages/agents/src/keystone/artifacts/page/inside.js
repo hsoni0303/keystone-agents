@@ -12,8 +12,12 @@ const page = (() => {
     for (const column of list.columns) about.set(`${name}.${column.key}`, column);
   }
 
+  // The units of a figure that the page works out itself. A column or figure of that name comes first.
+  const UNITS = ["percent", "points", "days", "number"];
+  const named = (path) => about.has(path) ? [path] : [...about.keys()].filter((name) => name.endsWith(`.${path}`));
+
   function known(path) {
-    const found = about.has(path) ? [path] : [...about.keys()].filter((name) => name.endsWith(`.${path}`));
+    const found = named(path);
     if (found.length === 1) return about.get(found[0]);
     throw new Error(`there is no "${path}": there are ${[...about.keys()].map((k) => `"${k}"`).join(", ")}. `
       + "A figure you worked out takes the name of one with its unit; a count takes none");
@@ -69,7 +73,8 @@ const page = (() => {
   }
 
   function show(value, path) {
-    const column = path === undefined ? {unit: "count"} : known(path);
+    const column = path === undefined ? {unit: "count"} : UNITS.includes(path) && !named(path).length ? {unit: path}
+      : known(path);
     if (value === undefined) throw new Error(`show() was given nothing to show${path ? ` for "${path}"` : ""}`);
     if (value === null || Number.isNaN(value)) return display.null;
     if (column.texts && Object.hasOwn(column.texts, value)) return column.texts[value];
@@ -94,7 +99,14 @@ const page = (() => {
   function bars(rows, name, path) {
     const [names, values] = [known(name), known(path)];
     if (!names.key || !values.key) throw new Error("bars() takes two columns of a list, for the names and the figures");
-    const size = (row) => Math.abs(row[values.key] ?? 0), most = Math.max(...rows.map(size));
+    // A row that was worked out may call its figure anything ({branch, value}): `path` says what it is.
+    const figureOf = (row) => {
+      if (values.key in row) return row[values.key];
+      const others = Object.keys(row).filter((key) => key !== names.key);
+      if (others.length === 1) return row[others[0]];
+      throw new Error(`bars() was given a row without "${values.key}": it has ${Object.keys(row).join(", ")}`);
+    };
+    const size = (row) => Math.abs(figureOf(row) ?? 0), most = Math.max(...rows.map(size));
     const given = new Set(Object.values(lists).flatMap((list) => list.columns.flatMap((column, n) =>
       column === names ? list.rows.map((row) => row[n]) : [])));
     const chart = document.createElement("div");
@@ -106,8 +118,8 @@ const page = (() => {
         throw new Error(`bars() was given a row without a name: its "${names.key}" is empty`);
       }
       bar.style.width = `${most && 100 * size(row) / most}%`;
-      bar.className = row[values.key] < 0 ? "below" : "";
-      figure.textContent = show(row[values.key], path);
+      bar.className = figureOf(row) < 0 ? "below" : "";
+      figure.textContent = show(figureOf(row), path);
     }
     return chart;
   }

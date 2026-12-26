@@ -26,6 +26,7 @@ classifiers = [
 dependencies = [
     "keystone-core>=0.1,<0.2",
     "keystone-verify>=0.1,<0.2",
+    "keystone-computer>=0.1,<0.2",
     "pydantic>=2.11",
     "pyyaml>=6.0",
     "httpx>=0.28",
@@ -48,14 +49,14 @@ mcp-server = ["fastmcp>=3.4,<4"]
 sandbox = ["smolagents>=1.26,<2"]
 artifacts = ["reportlab>=4.2", "xlsxwriter>=3.2", "python-calamine>=0.3", "python-docx>=1.1", "python-pptx>=1.0",
              "pypdfium2>=4.30", "pillow>=10"]
-server = ["fastapi>=0.115", "ag-ui-protocol>=1.0", "ag-ui-langgraph>=0.2,<0.3", "uvicorn[standard]>=0.32",
+server = ["keystone-voice>=0.1,<0.2", "fastapi>=0.115", "ag-ui-protocol>=1.0", "ag-ui-langgraph>=0.2,<0.3", "uvicorn[standard]>=0.32",
           "python-multipart>=0.0.12"]
 a2a = ["a2a-sdk[http-server]>=1.4"]
 observability = ["opentelemetry-sdk>=1.40", "opentelemetry-exporter-otlp-proto-http>=1.40", "prometheus-client>=0.22"]
 storage = ["langgraph-checkpoint-postgres>=3.2,<4", "psycopg[binary,pool]>=3.3", "alembic>=1.20"]
 connectors = ["cryptography>=44", "icalendar>=6.1", "recurring-ical-events>=3.6"]
 languages = ["babel>=2.14"]
-voice = ["babel>=2.14", "markdown-it-py>=3", "num2words>=0.5.14"]
+voice = ["keystone-voice>=0.1,<0.2"]
 chat-apps = ["markdown-it-py>=3"]
 all = ["keystone-agents[web,files,mcp,mcp-server,sandbox,artifacts,server,a2a,storage,observability,connectors,languages,voice,chat-apps]"]
 

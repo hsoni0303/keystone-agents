@@ -53,6 +53,17 @@ By default the agents people talk to have every kind, and members of a team have
 
 Learning is one model call beside the answer, never in its way. Each line it proposes must name the questions it rests on and quote the person's words in them, and code checks both: who somebody is comes from what they say of themselves, never from what they ask about. An interest or a habit counts only when it was asked about on two different days (`days:` of a part). For that, the last 40 questions stay with the profile until they are deleted.
 
+## A notebook of the agent's own
+
+What an agent learnt about its work ("the branch list has two rows for Harbour, count one") is no line about the person. With `notebook` each agent keeps such lines for each person, and reads them with every question, in every chat and when it works by itself:
+
+```yaml
+memory:
+  notebook: {most: 30, max_chars: 300}      # off unless named
+```
+
+The agent writes with `note_down(text, line, until)`: a new line, or in place of `line`; `until` is a day after which it no longer counts. A line that the person corrected is only theirs to change. Other agents don't see it.
+
 ## What people can do
 
 | | |
@@ -62,6 +73,7 @@ Learning is one model call beside the answer, never in its way. Each line it pro
 | `GET /memory/{kind}` | what is remembered, the newest first, a page at a time |
 | `POST /memory/{kind}` `{"title": …, "text": …}` | add a line, or a word with its meaning |
 | `PATCH`, `DELETE /memory/{kind}/{id}` | correct or delete one |
+| `POST /memory/{kind}/{id}/undo` | take back what an agent just kept: the line is as it was `before`, or gone. Answers with `item` |
 | `DELETE /memory`, `DELETE /memory/{kind}` | forget everything, or one kind |
 | `POST /memory/profile/changes` `{"words": "I moved to the south court"}` | see what that would change |
 | `POST /memory/profile/tidy` | see how it would get shorter: lines that say the same become one, and lines that no longer hold go, each with why |
@@ -73,7 +85,7 @@ Learning is one model call beside the answer, never in its way. Each line it pro
 
 In Python the same is on `ks.memory`: `items`, `remember`, `change`, `drop`, `clear`, `choose`, `propose`, `apply`, `undo`.
 
-When an agent keeps something, the stream carries a `keystone.memory.saved` event with the text, so that your app can show it.
+When an agent keeps something, the stream carries a `keystone.memory.saved` event with `kind`, `key`, `text`, `before` and `source` (who wrote it), so that your app can show it with an undo.
 
 ## Your own kind
 

@@ -11,6 +11,7 @@ from keystone.core.references import Token, path_text
 from keystone.core.run import RunContext
 from keystone.tools.expressions import TypedNumberError, stands_among
 from keystone.verify.numbers import given_numbers
+from keystone.verify.typed import Quoted, passages
 
 
 def _texts(node: Any, path: list[Token]) -> Iterator[tuple[list[Token], str]]:
@@ -32,12 +33,14 @@ def _where_written(ctx: RunContext, number: float) -> str | None:
     return None
 
 
-def cannot(what: str, exc: KeystoneError, ctx: RunContext) -> tuple[str, dict[str, Any]]:
+def cannot(what: str, exc: KeystoneError, ctx: RunContext, quoted_from: Quoted = None) -> tuple[str, dict[str, Any]]:
     """The refusal for an expression that can't run; for a typed number, how to use it properly."""
     fix = exc.fix or ""
     if isinstance(exc, TypedNumberError):
         where = _where_written(ctx, exc.number)
+        named = [*passages(quoted_from), where]  # numbers from several passages come one by one
+        again = ", ".join(f"'{{{ref}}}'" for ref in named)
         fix = (f"it stands in {{{where}}}: if that is the one you mean, send this again with "
-               f"quoted_from='{{{where}}}'" if where else
+               f"quoted_from={f'[{again}]' if len(named) > 1 else again}" if where else
                "cite the held figure, or name the passage you read it in as quoted_from")
     return refused(f"{what}: {exc.message}. {fix}")

@@ -151,6 +151,33 @@ def _resolve(spec: dict[str, Any], node: Any) -> Any:
     return node
 
 
+def _whole(spec: dict[str, Any], node: Any, within: tuple[str, ...] = ()) -> Any:
+    """A schema with what it refers to written out: a tool is listed by itself, without the contract. What contains
+    itself is left open there."""
+    if isinstance(node, list):
+        return [_whole(spec, n, within) for n in node]
+    if not isinstance(node, dict):
+        return node
+    if isinstance(ref := node.get("$ref"), str):
+        beside = {k: v for k, v in node.items() if k != "$ref"}
+        found = {} if ref in within else _whole(spec, _resolve(spec, {"$ref": ref}), (*within, ref))
+        return {**found, **_whole(spec, beside, within)}
+    return _plain({k: _whole(spec, v, within) for k, v in node.items()})
+
+
+def _plain(schema: dict[str, Any]) -> dict[str, Any]:
+    """One that may also be null is what it is otherwise: here an argument is optional by being left out."""
+    for key in ("anyOf", "oneOf", "allOf"):
+        choices = schema.get(key)
+        kinds = [k for k in choices if k != {"type": "null"}] if isinstance(choices, list) else []
+        if len(kinds) == 1 and isinstance(kinds[0], dict):
+            schema = {**kinds[0], **{k: v for k, v in schema.items() if k != key}}
+    named = schema.get("type")
+    if isinstance(named, list) and len(some := [k for k in named if k != "null"]) == 1:
+        schema = {**schema, "type": some[0]}
+    return {k: v for k, v in schema.items() if not (k == "default" and v is None)}
+
+
 def _params(spec: dict[str, Any], shared: list[Any], raw: dict[str, Any], problems: list[Problem],
             key: str) -> list[Param]:
     found: dict[str, Param] = {}
@@ -159,7 +186,7 @@ def _params(spec: dict[str, Any], shared: list[Any], raw: dict[str, Any], proble
         where = p.get("in")
         if where not in ("query", "path"):
             continue
-        found[p["name"]] = Param(name=p["name"], where=where, schema=_resolve(spec, p.get("schema") or {}),
+        found[p["name"]] = Param(name=p["name"], where=where, schema=_whole(spec, p.get("schema") or {}),
                                  required=bool(p.get("required") or where == "path"),
                                  description=p.get("description", ""))
     body = _resolve(spec, ((raw.get("requestBody") or {}).get("content") or {}).get("application/json", {}))
@@ -172,7 +199,7 @@ def _params(spec: dict[str, Any], shared: list[Any], raw: dict[str, Any], proble
             problems.append(Problem(code="mcp.param_clash", message=f"{key}: '{name}' is both a parameter and a "
                                     "body field", fix="rename one in the API"))
             continue
-        prop = _resolve(spec, raw_prop)
+        prop = _whole(spec, raw_prop)
         found[name] = Param(name=name, where="body", schema=prop, required=name in required,
                             description=prop.get("description", ""))
     return list(found.values())
@@ -207,7 +234,8 @@ def _apply_rules(config: ServiceConfig, tools: list[Operation], problems: list[P
         op.facts = ToolFacts(scope=scope, risk="read" if op.level == "read" else "simulation",
                              kind=found.kind or "view", batch=found.batch,
                              paging=Paging(offset=op.starts_at(config), max=config.paging.max), roles=roles,
-                             whole=found.whole, units=found.units, meanings=found.meanings)
+                             whole=found.whole, as_of=found.as_of, origin=found.origin, outside=found.outside,
+                             units=found.units, meanings=found.meanings)
         op.description = found.description or op.description
 
 

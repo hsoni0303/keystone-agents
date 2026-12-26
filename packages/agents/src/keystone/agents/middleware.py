@@ -21,7 +21,9 @@ from keystone.agents.machines import parts_of
 from keystone.agents.members import members_of
 from keystone.agents.notes import ReadsNotes
 from keystone.agents.plans import PlanEnd
+from keystone.agents.proving import Proves
 from keystone.agents.router import Router
+from keystone.agents.same_again import SameAgain
 from keystone.agents.slow import SlowTools, slow_among
 from keystone.agents.steering import Steering
 from keystone.agents.toolset import lent, named
@@ -45,9 +47,13 @@ from keystone.context import (
 )
 from keystone.context.after_question import Provider
 from keystone.context.config import TERMS_TOLD
+from keystone.core.depth import depth_words
 from keystone.core.features import Features
+from keystone.core.run import RunContext
 from keystone.core.specparts import SlowSettings
 from keystone.core.specs import AgentSpec, OrchestratorSpec, WorkerSpec
+from keystone.core.state import ASKED_BY_AGENT
+from keystone.core.tooling import meta_of
 from keystone.models import (
     ConfiguredModels,
     FitRequest,
@@ -79,9 +85,9 @@ def middleware_of(team: Builder, spec: AgentSpec, tools: list[BaseTool]) -> list
     held_back = HeldBack([*spec.approval, *library.waits()], library.outside_files())
     frame = RunFrame(spec, team.authored(spec), small_list_rows=config.small_list_rows)
     stack: list[Any] = [frame, Bounds(spec, team.spending), held_back,
-                        *_slow(spec, on, tools), ToolGuard()]
+                        *_slow(spec, on, tools), SameAgain(tools), ToolGuard(), *_proves(tools)]
     if on.steering:
-        stack += [Steering(), AnswerNow()]
+        stack += [Steering(), AnswerNow(lambda: team.models.get(spec.model, "low"))]
     if any(together.notes for together in team.works_beside(spec.name)):
         stack.append(ReadsNotes())
     if isinstance(spec, OrchestratorSpec):
@@ -100,8 +106,8 @@ def middleware_of(team: Builder, spec: AgentSpec, tools: list[BaseTool]) -> list
 
     def inside(own: list[BaseTool]) -> list[Any]:
         """What a sub-agent with these tools has of it. What waits for the person's word waits there too."""
-        return [Bounds(spec, team.spending, helper=True), held_back, ToolGuard(), *_model_repair(team, spec, on),
-                *_result_middleware(config, on),
+        return [Bounds(spec, team.spending, helper=True), held_back, SameAgain(own), ToolGuard(), *_proves(own),
+                *_model_repair(team, spec, on), *_result_middleware(config, on),
                 *approval_middleware(spec, own, library.waits(), rules=team.rules and on.approvals),
                 *_model_call(team, spec, on)]
 
@@ -111,8 +117,13 @@ def middleware_of(team: Builder, spec: AgentSpec, tools: list[BaseTool]) -> list
     return [*stack, *_model_call(team, spec, on)]
 
 
+def _proves(tools: list[BaseTool]) -> list[Any]:
+    return [Proves()] if any(meta_of(t).check for t in tools) else []
+
+
 def _providers(team: Builder, spec: AgentSpec, config: ContextConfig) -> list[Provider]:
-    providers: list[Provider] = [the_day, nobody_there, earlier_questions, calls_to_go_on_with]
+    providers: list[Provider] = [the_day, _who_reads(spec), nobody_there, earlier_questions, calls_to_go_on_with]
+    providers += [lambda ctx, question, state: depth_words(team.depths, ctx)] if team.depths else []
     if team.pack is not None and team.pack.glossary.terms:
         providers.append(glossary_provider(GlossaryIndex(list(team.pack.glossary.terms)), config.glossary.top_k
                                            or TERMS_TOLD["worker"]))
@@ -123,6 +134,16 @@ def _providers(team: Builder, spec: AgentSpec, config: ContextConfig) -> list[Pr
     providers += [drafted_requests] if team.drafts_requests(spec.name) else []
     providers += [note for tool, note in team.notes_of_tools.items() if tool in named(spec)]
     return providers + team.notes
+
+
+def _who_reads(spec: AgentSpec) -> Provider:
+    """How the agent speaks to who asked it: a person that reads the answer, or another agent."""
+    def words(ctx: RunContext, question: str, state: dict[str, Any]) -> str | None:
+        if ctx.frame.depth or ctx.service(ASKED_BY_AGENT):
+            return spec.for_lead
+        return None if ctx.alone else spec.for_person
+
+    return words
 
 
 def _counter(config: ContextConfig, model: ModelConfig | None) -> PromptCounter | None:
@@ -151,7 +172,8 @@ def _prompt_middleware(team: Builder, spec: AgentSpec, config: ContextConfig,
     if config.earlier.enabled or team.remembers(spec.name):
         whole = config.summary.enabled and config.summary.of == "chat"
         earlier = config.earlier.model_copy(update={"enabled": False}) if whole else config.earlier
-        stack.append(EarlierTurns(earlier, config.recall, window=window, chars_per_token=ratio))
+        stack.append(EarlierTurns(earlier, config.recall, window=window, chars_per_token=ratio,
+                                  in_text=spec.ends_in_text))
     if config.summary.enabled:
         stack += library.summary(marks(window(), config.budget)[0])
     stack.append(AfterQuestion(_providers(team, spec, config)))
@@ -200,9 +222,10 @@ def _submit(team: Builder, spec: AgentSpec, on: Features, tools: Sequence[BaseTo
         return SubmitMiddleware(target)
     advisor = advisor_of(team, spec, tools) if spec.advisor is not None and spec.advisor.before_answer else None
     how: dict[str, Any] = {"checks": ends.checks, "attempts": ends.attempts,
-                           "max_chars": getattr(ends, "max_chars", None),
+                           "max_chars": getattr(ends, "max_chars", None), "refused": ends.refused,
                            "graders": graders_of(spec, on, team.models, team.root),
-                           "look": advisor.look if advisor is not None else None}
+                           "look": advisor.look if advisor is not None else None,
+                           "does": {t.name: does for t in tools if (does := meta_of(t).does)}}
     if spec.ends_in_text:
         return PlainText(target, **how)
     return SubmitMiddleware(target, schema_of(ends), **how,

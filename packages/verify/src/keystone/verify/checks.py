@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Iterator
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from keystone.core.addresses import safe_text
+from keystone.core.daynames import is_english
 from keystone.core.pack import Dictionary
 from keystone.core.reconcile import gaps
 from keystone.core.references import (
@@ -17,28 +19,36 @@ from keystone.core.references import (
     braced,
     cited_results,
     find_result,
+    ref_to,
     resolve,
     source_address,
     unresolved_reason,
 )
 from keystone.core.render import render
 from keystone.core.results import Result, Results
+from keystone.core.said import claimed
 from keystone.verify.claims import check_claim
+from keystone.verify.counting import Counting
 from keystone.verify.days import wrong_weekdays
 from keystone.verify.figures import (
     figures_twice,
     said_again,
+    signs_against,
     typed_in,
     units_beside_references,
 )
-from keystone.verify.held import LONGEST_NAME
+from keystone.verify.held import LONGEST_NAME, PAGING, walk
+from keystone.verify.numbers import CURRENCY
 from keystone.verify.protocols import CheckContext, Issue, check
-from keystone.verify.schemas import Answer, Figure, TableRef, column_keys, references_in, text_parts
+from keystone.verify.schemas import Answer, Figure, Handed, TableRef, column_keys, references_in, text_parts
 
 LONGEST_CITED = 300
 """Characters of a text a reference may put into an answer: a name, a title, an address."""
 SHOWN_FIELDS, SHOWN_CHARS = 8, 120
 """Of a row's fields, and of a text, that are said back to the writer."""
+_AS_A_NUMBER = re.compile(rf"(?:(?<=[{CURRENCY}])|(?<=\bby )|(?<=\bup )|(?<=\bdown ))\{{(?P<ref>[^{{}}\n]+)\}}"
+                          r"|\{(?P<of>[^{}\n]+)\}(?=\s?(?:%|(?:percent|per cent|points?|days?|million|billion)\b))")
+"""A reference that stands as a number does: after a currency or "up", before a unit."""
 TELLING_CHARS = 40
 """The start of a plan item's text by which it is known again in `not_covered`."""
 
@@ -47,13 +57,28 @@ def _cited(obj: BaseModel, ctx: CheckContext) -> list[Result]:
     return cited_results(references_in(obj), ctx.results)
 
 
+@check("done")
+def done(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
+    """What the answer says it has done, or will do, a tool did: else the person waits for what nobody does. After an
+    earlier question of the chat it may be that which is meant, so there it is asked once."""
+    issues = []
+    did, earlier = ({ctx.does[n] for n in names if n in ctx.does} for names in (ctx.done, ctx.before))
+    for path, text in text_parts(obj) if ctx.does else ():
+        for sentence, may_be in claimed(text, ctx.pack.words if ctx.pack else None):
+            tools = [name for name, does in ctx.does.items() if does in may_be]
+            if tools and not may_be & did:
+                issues.append(Issue("done", path, once=bool(may_be & earlier), message=(
+                    f"\"{sentence[:LONGEST_CITED]}\": no tool did that for this question: call {' or '.join(tools)} "
+                    "now, or don't say it")))
+    return issues
+
+
 @check("references")
 def references(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
     """Every reference names something held; figure slots name figures and table slots name lists."""
     issues = []
     for path, text in text_parts(obj):
-        for ref in dict.fromkeys(BRACED.findall(text)):
-            found = resolve(ref, ctx.results)
+        for ref, found in {m.group(1): resolve(m.group(1), ctx.results) for m in BRACED.finditer(text)}.items():
             if found is None:
                 issues.append(Issue("references", path, unresolved_reason(ref, ctx.results)))
             elif found.is_list:
@@ -65,6 +90,11 @@ def references(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
             elif isinstance(found.value, str) and _is_long(found.value) and source_address(found) is None:
                 issues.append(Issue("references", path, f"{{{ref}}} is a whole text, and all of it would stand here: "
                                                         "say in your own words what it says"))
+        issues += [Issue("references", path, f"{m.group(0)} is an address, and a number belongs there: give the number "
+                                             "as it stands in that text, with its source in brackets: 12 trips "
+                                             f"({m.group(0)})") for m in _AS_A_NUMBER.finditer(text)
+                   if (found := resolve(m["ref"] or m["of"], ctx.results)) is not None and (
+                       source_address(found) is not None or "://" in str(found.value))]
         issues += [Issue("references", path, f"'{{{m['ref']}' is opened with a brace and never closed, and names "
                                              "nothing you hold") for m in OPENED.finditer(text)]
     for path, slot in _slots(obj):
@@ -117,23 +147,39 @@ def _slot(slot: Figure | TableRef, path: str, ctx: CheckContext, *, want_list: b
     return []
 
 
+def _only_text(results: Results) -> str:
+    """The references of the one text that a piece of a phase has read: what it says needs no source named."""
+    read = [r for r in results.all() if r.outside]
+    if len(read) != 1:
+        return ""
+    return " ".join(braced(ref_to(read[0].id, path)) for path, node in walk(read[0].value, [])
+                    if isinstance(node, str))
+
+
 @check("figures")
 def figures(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
     """No typed figures (G2) and no units written beside references (code adds them)."""
     held = ctx.held(obj)
+    read = _only_text(ctx.results) if isinstance(obj, Handed) else ""
     from_code = {c for r in held.cited for c in r.caveats}
     slots = [*(getattr(obj, "key_figures", None) or []), *(getattr(obj, "figures", None) or [])]
     beside = {s.label: braced(s.ref) for s in slots}  # a figure's label is written beside its ref
     half = any(c.relation == "share_about_half" for c in getattr(obj, "claims", None) or [])
     parts = [(path, text) for path, text in text_parts(obj) if text not in from_code]
     elsewhere = " ".join(text for _, text in parts)
-    issues = []
+    counting, issues = Counting(held, ctx), []
     for path, text in parts:
-        issues += [Issue("figures", path, f"'{typed.text}' is typed: {why}")
-                   for typed, why in typed_in(text, held, beside.get(text, ""), elsewhere=elsewhere)
-                   if not (half and typed.text.lower() == "half")]
+        typed = typed_in(text, held, beside.get(text, read), elsewhere=elsewhere)
+        counts = list(counting.said_in(text)) if typed else []
+        for one, why in typed:
+            count = next((c for a, b, c in counts if a <= one.start < b and one.text in c.numbers), None)
+            if count is not None:
+                issues += [] if count.holds else [Issue("figures", path, count.says)]
+            elif not (half and one.text.lower() == "half"):
+                issues.append(Issue("figures", path, f"'{one.text}' is typed: {why}"))
         issues += [Issue("figures", path, f"'{written}': {instead}")
-                   for written, instead in (wrong_weekdays(text, held, ctx.today) if ctx.today else ())]
+                   for written, instead in (*(wrong_weekdays(text, held, ctx.today) if ctx.today else ()),
+                                            *(signs_against(text, held) if is_english(ctx.display.locale) else ()))]
         issues += [Issue("figures", path, f"'{written}': {instead}", style=True)
                    for written, instead in (*units_beside_references(text, held), *figures_twice(text, held),
                                           *said_again(text, held))]
@@ -214,10 +260,6 @@ def one_load(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
     return [Issue("one_load", "", f"figures from {source} come from {len(stamps)} different loads; read them "
                                   "again together or say so in caveats")
             for source, stamps in loads.items() if len(stamps) > 1]
-
-
-PAGING = frozenset({"limit", "offset", "page", "page_size", "top", "sort", "order", "order_by", "fields"})
-"""Arguments of a tool that say which part of the data comes back and how, not what was counted."""
 
 
 def _measure(ref: str, results: Results) -> tuple[Result, str] | None:

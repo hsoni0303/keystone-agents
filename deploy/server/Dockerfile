@@ -17,7 +17,8 @@ FROM python:3.12.16-slim-trixie
 ARG EXTRAS=server,storage,mcp,a2a,observability,files,web
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY --from=build /wheels /wheels
-RUN pip install --no-cache-dir --root-user-action=ignore --find-links /wheels "keystone-agents[${EXTRAS}]" && rm -rf /wheels \
+# By their files: PyPI has a package of somebody else that is called keystone-core.
+RUN pip install --no-cache-dir --root-user-action=ignore /wheels/*.whl "keystone-agents[${EXTRAS}]" && rm -rf /wheels \
     && useradd --create-home --uid 10001 keystone && install -d -o keystone /project/var
 USER keystone
 WORKDIR /project

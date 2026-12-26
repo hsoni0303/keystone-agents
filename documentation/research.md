@@ -69,11 +69,26 @@ To have the finished answer compared with its sources as well, add `sources: tru
 | `research.questions` | 16 | questions in all, over all rounds |
 | `research.pages` | 30 | pages read in all, also where `web.fetch.max_pages` is less |
 | `research.model` | the default model | reads the sources and says what is still open |
+| `research.then` | all | the tools the agent may use in one round after the findings, before it writes; `[]`: none |
+| `research.seconds` | none | the most a research may take, its answer included (below) |
+| `research.reach` | none | what the places to look in don't have, in a sentence: the agent knows it before it begins |
 | `features.research` | on | `false` takes the tool away, for the app or one agent |
 
 `research.model` can be a smaller, quicker model than the agent's own: it reads and copies, while the agent's model writes. We have not measured how much is lost.
 
-[Limits](bounds-and-aim.md) on cost, calls and time hold here as everywhere: at a limit the agent writes the answer from what is there and says what was not looked into. Where nobody can be asked, as in a [standing agent](standing-agents.md), it goes ahead without showing the questions.
+**An end by code.** With the findings before it, a model likes to look everything up once more. `then` and `seconds` end that:
+
+```yaml
+    research: {then: [calculate], seconds: 180}
+```
+
+After three quarters of `seconds` the looking stops, and what was found until then is handed over. At the end the next draft goes out with what holds. If none ever comes, the findings themselves do.
+
+**A page that can't be opened** still counts, for the lines that the search service showed of it. The agent is told that nobody opened the page, and the finding says so in `read`. Sites under `web.fetch.blocked_sites` never count.
+
+**Pages the person can watch.** `research: {watched: true}` opens each page in the browser of the person's [computer](computer.md), one after the other. That is slower, but the person sees what is read. A page that asks for a human doesn't end there: the app gets `research.wants_person`, and the person has three minutes to take the computer (`POST /computer/hand` with `{"to": "person"}`), get through, and give it back. `{"to": "agent"}` without having taken it says no. They are asked for two sites at most, and never where nobody is there. Without a computer the pages are fetched as usual.
+
+[Limits](bounds-and-aim.md) on cost, calls and time hold here as everywhere: at a limit the agent writes the answer from what is there and says what was not looked into. Where nobody can be asked, as in a [standing agent](standing-agents.md), it goes ahead without showing the questions. So it does when another agent asked, in a thread it opened. An app can say for one question that it begins at once: `forwardedProps: {"go_ahead": true}`, or `ctx.services["go_ahead"] = True` in Python.
 
 ## What a client sees
 
@@ -83,7 +98,11 @@ The question to the person carries `research`: the title, the questions with the
 |---|---|---|
 | `research.started` | the questions were agreed | `title`, `questions` |
 | `results.held` | a page was read | `result_id`, `kind`, `source` |
-| `research.round_ended` | a round ended | `round`, `evidence` (findings so far), `further` (questions asked next) |
+| `research.round_ended` | a round ended | `round`, `evidence` (findings so far), `further` (questions asked next), `states` (each `question` with its `state`: `answered`, `partly` or `open`, and what is `missing`) |
+| `research.read` | a page was read | `url`, `title`, `result_id` |
+| `research.not_read` | a page could not be opened | `url`, `title`, `why`, `shown` (whether the lines of the search count instead) |
+| `research.wants_person` | only when `watched`: a page lets only a person in | `url`, `site`, `wants`, `seconds` |
+| `research.time_up` | its time was up before it was done | `title`, `seconds` |
 | `research.not_looked` | what is still open could not be judged | `error` |
 | `research.ended` | the agent has the evidence | `title`, `result`, `evidence`, `doubted` (statements left out), `asked` |
 

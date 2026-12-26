@@ -20,6 +20,8 @@ TOP = ""
 class Letter:
     text: str
     from_person: bool = False
+    by_agent: bool = False
+    """An agent passes it on for the person: it is not lost either, but allows nothing."""
     id: str = field(default_factory=new_id)
 
 
@@ -33,12 +35,12 @@ class Mailbox:
         """Take messages (again: a run that waited for the person goes on with the same mailbox)."""
         self.closed = False
 
-    def post(self, call_id: str, text: str, *, from_person: bool = False) -> Letter | None:
+    def post(self, call_id: str, text: str, *, from_person: bool = False, by_agent: bool = False) -> Letter | None:
         """Leave a message for a call; None when the run is ending and nobody would read it."""
         with self._lock:
             if self.closed:
                 return None
-            letter = Letter(text, from_person)
+            letter = Letter(text, from_person, by_agent)
             self._pending[call_id].append(letter)
             return letter
 

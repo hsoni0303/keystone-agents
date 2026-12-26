@@ -31,6 +31,9 @@ dependencies = [
     "langgraph>=1.3.3,<2",
 ]
 
+[project.optional-dependencies]
+containers = ["deepagents>=0.7,<0.8"]
+
 [project.urls]
 Homepage = "https://github.com/hsoni0303/keystone-agents"
 Issues = "https://github.com/hsoni0303/keystone-agents/issues"

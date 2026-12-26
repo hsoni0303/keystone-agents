@@ -196,7 +196,7 @@ def _from_rows(made: Diagram, rows: LinkedRows, material: Material) -> None:
         raise ArtifactError("nothing says how wide the links are, or what is sent", fix="name the column in `value`")
     held = _Linked(rows, material)
     at, ends = _boxes_of(made, rows, held)
-    alone = 0
+    alone = 0 if rows.key or made.form != "tree" else _under_nobody(rows, held)
     for line, end in zip(held.lines, ends, strict=True):
         above = held.value(line, rows.start)
         if above not in at:
@@ -214,6 +214,14 @@ def _from_rows(made: Diagram, rows: LinkedRows, material: Material) -> None:
         made.remarks.append(material.say(ABOVE_UNKNOWN, alone))
     if not held.grid.complete:
         made.remarks.append(material.say(DRAWN_FROM, some=len(held.grid.rows), all=held.grid.total))
+
+
+def _under_nobody(rows: LinkedRows, held: _Linked) -> int:
+    """How many are under a name that has no row of its own. A list without anybody at the top names those above only
+    beside the others, and lacks nothing."""
+    listed = {held.value(line, rows.end) for line in held.lines}
+    above = [held.value(line, rows.start) for line in held.lines]
+    return sum(a is not None and a not in listed for a in above) if None in above else 0
 
 
 def _boxes_of(made: Diagram, rows: LinkedRows, held: _Linked) -> tuple[dict[Any, int], list[int]]:

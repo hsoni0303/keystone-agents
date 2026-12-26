@@ -7,13 +7,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime
-from typing import Any, ClassVar
+from datetime import datetime, timedelta
+from typing import Any, ClassVar, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from keystone.core.daynames import written
-from keystone.core.display import DEFAULT_DISPLAY, Display, figure
+from keystone.core.display import DEFAULT_DISPLAY, Display, figure, moment
 from keystone.core.pack import Pack, calendar_of
 from keystone.core.principal import Principal
 from keystone.core.references import Resolved, is_whole
@@ -29,6 +29,10 @@ from keystone.standing.recipes import Recipe, list_key
 MOST_ROWS = 5000
 ROWS_NAMED = 20
 RUNS, ASKED_FOR = phrase("It runs {when}."), phrase("It was asked for {when}.")
+WAS_DUE = phrase("It was due on {} and begins only now.")
+LEFT_OUT = phrase("It was left out this time, as it is too late for it. {was_due}")
+LATE, TOO_LATE = timedelta(minutes=15), timedelta(hours=12)
+"""From when on a run says that it is late, and when `late: by_age` leaves it out."""
 ONCE = phrase("once, on {day}, {when}")
 CROSSES, NEW_ROWS = phrase("when {what} goes {line}, looked at {when}"), \
     phrase("when {what} has new entries, looked at {when}")
@@ -47,6 +51,8 @@ class Look(BaseModel):
     now: datetime
     seen: dict[str, Any] = Field(default_factory=dict)
     """What it kept when it last looked; empty at the first look."""
+    due: datetime | None = None
+    """When this look was due: earlier than now where nobody could make it in time."""
     first: bool = False
     """It was just set up: this look is what later ones are compared with."""
     read: Callable[[Recipe], Awaitable[Resolved]]
@@ -60,7 +66,7 @@ class Look(BaseModel):
 
     def next(self, every: Schedule) -> datetime:
         """When it is due next, on the project's working days."""
-        return every.next(self.now, calendar_of(self.pack).weekend)
+        return calendar_of(self.pack).next(every, self.now)
 
 
 class Seen(BaseModel):
@@ -71,6 +77,8 @@ class Seen(BaseModel):
     seen: dict[str, Any] = Field(default_factory=dict)
     fired: Cause | None = None
     """Why the agent is to run now."""
+    left_out: str | None = None
+    """Why it does not run this time, as its person is told."""
     note: str | None = None
     """What the person should know when they set it up."""
 
@@ -78,6 +86,17 @@ class Seen(BaseModel):
 class Trigger(Strict):
 
     kind: ClassVar[str]
+    catches_up: ClassVar[bool] = False
+    """After a pause of everything it goes on from what it last saw, and so tells what happened meanwhile."""
+    waits: ClassVar[bool] = False
+    """It has no next look of its own: something wakes it, and until then it is on."""
+
+    @classmethod
+    def for_line(cls, figure: Recipe, *, unit: str | None, above: float | None, below: float | None,
+                 every: Schedule | None) -> Trigger | None:
+        """Your own trigger for a line asked for in a chat ("tell me when it goes above 2,500"), where it suits this
+        figure better than a look now and then. None: it is a `BandTrigger`."""
+        return None
 
     def words(self, display: Display = DEFAULT_DISPLAY) -> str:
         """When it runs, as its person reads it."""
@@ -95,11 +114,21 @@ class Trigger(Strict):
         return []
 
 
+def was_due_on(look: Look) -> str:
+    """For a run that begins late, when it was due; empty for one in time."""
+    if look.due is None or look.now - look.due < LATE:
+        return ""
+    return look.display.say(WAS_DUE, moment(look.due, "datetime", look.display))
+
+
 class ScheduleTrigger(Trigger):
     """At set times."""
 
     kind = "schedule"
     schedule: Schedule
+    late: Literal["run", "by_age"] = "run"
+    """What becomes of a run nobody could begin in time: `run` it once when it can be, or `by_age`: leave it out when
+    it is more than twelve hours late, or nearer to the next one than to its own time."""
 
     def words(self, display: Display = DEFAULT_DISPLAY) -> str:
         return self.schedule.words(display)
@@ -108,8 +137,15 @@ class ScheduleTrigger(Trigger):
         return self.schedule
 
     async def check(self, look: Look) -> Seen:
-        return Seen(next_at=look.next(self.schedule), fired=None if look.first else Cause(
-            kind=self.kind, words=look.display.say(RUNS, when=self.words(look.display))))
+        again = look.next(self.schedule)
+        if look.first:
+            return Seen(next_at=again)
+        late = look.now - look.due if look.due is not None else timedelta(0)
+        was_due = was_due_on(look)
+        if self.late == "by_age" and (late > TOO_LATE or late > again - look.now):
+            return Seen(next_at=again, left_out=look.display.say(LEFT_OUT, was_due=was_due))
+        return Seen(next_at=again, fired=Cause(
+            kind=self.kind, words=f"{look.display.say(RUNS, when=self.words(look.display))} {was_due}".strip()))
 
 
 class OnceTrigger(Trigger):
@@ -127,8 +163,8 @@ class OnceTrigger(Trigger):
             raise StandingError("that time has passed", fix="give one that is still to come")
         if self.at > look.now:
             return Seen(next_at=self.at)
-        return Seen(next_at=None, fired=Cause(
-            kind=self.kind, words=look.display.say(ASKED_FOR, when=self.words(look.display))))
+        said = f"{look.display.say(ASKED_FOR, when=self.words(look.display))} {was_due_on(look)}".strip()
+        return Seen(next_at=None, fired=Cause(kind=self.kind, words=said))
 
 
 HOURLY = Schedule(every="minutes", minutes=60)

@@ -37,6 +37,10 @@ EVENT = "id,subject,start,end,isAllDay,isCancelled,location,bodyPreview,organize
 IN_UTC = {"Prefer": 'outlook.timezone="UTC"'}
 FREE = ("free", "workingElsewhere")
 MOST_NEWS, MOST_ASKED = 50, 20
+MOST_LOOKED_AT = 500
+"""Mails with the words searched for, of which those that meet the conditions are taken."""
+MOST_SENT = 4_000_000
+"""Bytes Graph takes in one request."""
 LATE = timedelta(minutes=10)
 """How long after a mail another may turn up that was received before it."""
 
@@ -80,10 +84,17 @@ class Microsoft(Connector):
                 holds.insert(0, "receivedDateTime ge 1970-01-01T00:00:00Z")
             asked |= {"$orderby": "receivedDateTime desc", "$top": query.limit,
                       **({"$filter": " and ".join(holds)} if holds else {})}
-        found = [_head(m) for m in (await self.graph.get(access, f"/me/mailFolders/{folder}/messages", params=asked,
-                                                         headers=STAYS)).json()["value"]]
-        return [h for h in found if (not query.unread or h.unread) and h.at is not None and query.covers(h.at)
-                ][:query.limit]
+        found: list[MailHead] = []
+        said = (await self.graph.get(access, f"/me/mailFolders/{folder}/messages", params=asked, headers=STAYS)).json()
+        looked_at = 0
+        while True:
+            looked_at += len(said["value"])
+            found += [h for h in map(_head, said["value"])
+                      if (not query.unread or h.unread) and h.at is not None and query.covers(h.at)]
+            page = said.get("@odata.nextLink")
+            if len(found) >= query.limit or not words or page is None or looked_at >= MOST_LOOKED_AT:
+                return found[:query.limit]
+            said = (await self.graph.get(access, page, headers=STAYS)).json()
 
     async def read(self, access: Access, id: str) -> Mail:
         if not re.fullmatch(r"[\w=-]+", id):
@@ -94,8 +105,10 @@ class Microsoft(Connector):
         return read_message(raw.content, id, at=head.at, unread=head.unread)
 
     async def send(self, access: Access, account: str, mail: MailContent, files: Sequence[File]) -> str | None:
-        await self.graph.hand_over(access, "/me/sendMail", headers={"Content-Type": "text/plain"},
-                                   content=base64.b64encode(write_message(account, mail, files)))
+        content = base64.b64encode(write_message(account, mail, files))
+        if len(content) > MOST_SENT:
+            raise ConnectorError("Microsoft 365 takes no mail of this size", fix="keep its files below 2 MB together")
+        await self.graph.hand_over(access, "/me/sendMail", headers={"Content-Type": "text/plain"}, content=content)
         return None
 
     async def news(self, access: Access, mark: str | None) -> News:

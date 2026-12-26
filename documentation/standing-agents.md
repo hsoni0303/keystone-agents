@@ -33,18 +33,90 @@ A person can also set one up without an agent, with `POST /standing`.
 
 | `kind` | Settings | Runs |
 |---|---|---|
-| `schedule` | `schedule: {every: week, on: [monday], at: ["08:00"], timezone: Europe/London}` | at set times: every `day`, `workday` (every day but the pack's `weekend`), `week` (with `on`), `month` (with `day`: 1 to 31 or `last`) or so many `minutes`. Without a `timezone` it is UTC |
+| `schedule` | `schedule: {every: week, on: [monday], at: ["08:00"], timezone: Europe/London}` | at set times: every `day`, `workday` (every day but the `weekend` and the `closed` days in the pack's `calendar.yaml`), `week` (with `on`), `month` (with `day`: 1 to 31 or `last`) or so many `minutes`. Without a `timezone` it is UTC |
 | `once` | `at: "2027-01-08T09:00:00+00:00"` | one time: a reminder, or work for later |
 | `band` | `figure`, and `above` or `below` | when a figure crosses a line. Again only after it was back |
 | `list_change` | `rows`, `key` | when a list has new entries |
 | `new_mail` | `account`, and `sender`, `containing` or `matters` | when such mail comes. Needs [`connectors:`](connectors.md#tell-me-when-such-mail-comes) |
+
+| `updates` | `names`, `feed` | at [any news](#news-of-something) of what the person named. Needs a feed of yours |
+| `webhook` | none | when [another system calls](#woken-by-another-system) |
 
 - `band` and `list_change` look every hour, or as `look` says (a schedule).
 - **A look costs no model call.** Code reads the figure again with the same tool and arguments as in the chat, as the person. "This month" is worked out anew each time.
 - A list whose source cuts it can't be watched: new entries could not be told from old ones.
 - **Clock changes:** a time that is skipped in spring happens an hour later that day; one that comes twice in autumn happens once.
 - **A server that was off:** what was missed happens once, late, not once for each time missed.
+- **`depth`** names a step of the project's [`depth:`](bounds-and-aim.md#how-deep-to-look) for each of its runs.
+- **What happened goes before what a clock starts:** runs of `schedule` never take the last place of `max_running`.
 - **Several servers** with one database share the work. Each run starts once, and when a server dies another one takes its run over.
+
+### News of something
+
+"Keep me up to date on the Harbour" names no time and no figure. For that you give keystone a **feed**: code of yours that says what there is on a name.
+
+```yaml
+standing:
+  feeds:
+    town: {impl: "library_app.feeds:Town"}
+  most_a_day: 8          # runs that news starts for one standing agent in a day
+```
+
+```python
+from keystone.core.standing import StandingError
+from keystone.standing import Update, Updates
+
+class Town:
+    async def read(self, person, names) -> Updates:
+        if unknown := set(names) - set(PLACES):
+            raise StandingError(f"there is no place '{unknown.pop()}'")       # it is not set up, and the person reads why
+        return Updates(items=[Update(about="Harbour", key="harbour 2026-06-01 closed", text="The pier is closed.")],
+                       again=timedelta(minutes=15))
+```
+
+- Give everything of the last days each time. keystone remembers what was told, by `key`. No model is called for a look.
+- **Each thing is told once**, and again only at a higher `level` than it was told at.
+- What comes after `most_a_day` is told together later. Only what is `pressing` comes at once.
+- What is there when the person sets it up is not news.
+- `outside=False` says that the texts are your own words; otherwise the agent reads them as text from outside.
+- A live source need not wait for the next look: `await standing.wake(person, "updates")`.
+
+### Woken by another system
+
+With `standing: {webhooks: true}` a person can give a standing agent the trigger `{"kind": "webhook"}`. `GET /standing/{id}/hook` gives its `path` and a `secret`; `POST` there makes a new secret, and the old one counts no more. Calls are signed as [Standard Webhooks](https://www.standardwebhooks.com) says, so its libraries can send them:
+
+```python
+id, at, body = "msg_1", str(int(time.time())), b'{"shelf": 7}'
+key = base64.b64decode(secret.removeprefix("whsec_"))
+sign = base64.b64encode(hmac.new(key, f"{id}.{at}.".encode() + body, hashlib.sha256).digest()).decode()
+httpx.post(url + path, content=body, headers={
+    "webhook-id": id, "webhook-timestamp": at, "webhook-signature": f"v1,{sign}"})      # 202
+```
+
+A call starts the run that the person set up and nothing else. What it sends counts as text from outside. The same `webhook-id` counts once, a call more than five minutes old is refused, and the body may have 64 KB. Answers: 401 `hook.unsigned`, 404 `hook.off`, 409 `hook.not_now` (paused, or too many wait). Agents can't propose this trigger.
+
+### Look first whether it can work
+
+`needs` says what must be there before a run, so that none is spent on a report that something was missing:
+
+```json
+{"needs": ["page: https://example.org/programme", "account: google"], "if_missing": "retry"}
+```
+
+`page` asks whether the address answers, `account` whether the person is still signed in there. Checks of your own go under `standing.needs` (`{impl}` that gives `async (person, what) -> str | None`: what is missing, in words). At most five.
+
+`if_missing` is `tell` (the default: once for the same trouble), `skip`, or `retry`: three more looks, a quarter of an hour apart, then it tells.
+
+## Try it out
+
+With `standing: {try_run: true}` there is `POST /standing/{id}/try`, also for one that is only proposed. It works once now. What it reads is real; what it would change, send or write down is noted and **not done**:
+
+```json
+{"would": [{"tool": "send_reminder", "args": {"reader": "Mira", "title": "Tide Tables"}, "asks": true}],
+ "more": false, "report": "It would have done one thing. It was not done: …", "text": "…", "error": null}
+```
+
+`report` is written by code from that list. `asks`: it would have asked the person first. The chat is gone afterwards, and nothing is remembered. A tool of yours that needs no approval but leaves something behind says so with `ToolMeta(lasting=True)`.
 
 ## Where it reports
 
@@ -56,7 +128,7 @@ Each standing agent works in a chat of its own. Give it a [channel](channels.md)
 |---|---|
 | `POST /pause` | pauses all of the person's standing agents. Work that goes on now is finished; a run that hasn't begun is dropped |
 | `POST /pause` with `{"stop": true}` | also stops work that goes on now, in the chats of standing agents and in those that agents opened. The person's own questions go on |
-| `POST /resume` | goes on with those that `POST /pause` paused, from now on. One that the person had paused by itself stays paused |
+| `POST /resume` | goes on with those that `POST /pause` paused, from now on. One that the person had paused by itself stays paused, and so does one that can't go on, as its time has passed: `trouble` says why. What happened during the pause is not told, unless the trigger `catches_up` |
 
 ## What it may not do
 
@@ -68,6 +140,16 @@ Nobody is there to say yes at three in the morning, so code holds these back in 
 - figures from its earlier runs. Every figure it gives is read in this run.
 
 The agent says instead what should be done, and which reading it took where something was open. A tool of your own that needs a person says so with `ToolMeta(needs_person=True)`.
+
+### Let it ask
+
+With `asks: true` it may ask its person after all, also whether it may do what needs their approval:
+
+1. The run stops where it asks and waits, up to `answer_hours`. The person gets a notice (`question`), and the chat stands in `GET /waiting`.
+2. They answer in its chat like any other question. The run goes on from there, and its result is compared and told as always.
+3. Without an answer the run ends, and the next one comes as planned.
+
+It holds no place among `max_running` while it waits, and no other run of it starts. A tool that changes something without waiting for approval stays held back, and a [standing rule](rules.md) that allows a tool without asking doesn't count here: with nobody there, it always asks.
 
 Teams with a `graph` or `remote` member may not work by themselves: nothing here can hold back a graph that keystone did not make. If you know that it only reads, name the entry agent in `standing.agents`.
 
@@ -84,6 +166,10 @@ Code decides, not the model. It compares each figure the answer cites with the s
 | `always` | the person wants to hear each time (`tell: always`) |
 | `drafted`, `made` | it drafted a request, a mail or an event, or made a file |
 | `nothing to compare` | the answer rests on no figure at all |
+
+With `pause_unread: 10` a standing agent whose last ten pieces of news nobody looked at for `unread_days` (5) pauses and says so (`why: unread`). Resuming it is one click. `keep: true` on a standing agent rules that out. Opening its page counts as looking when your app says so: `POST /standing/{id}/seen`.
+
+**Fewer like this.** With `standing: {fewer: true}` a person can say under a piece of news that they want fewer of its kind: `POST /standing/news/{id}/fewer`, with a `note` if they like. The agent leaves such things out from then on, and says nothing when nothing else is new. `not_wanted` on the standing agent lists them; `DELETE` on the same path takes one back.
 
 Everything else is quiet. The run and its answer are still listed, with `told: false`.
 
@@ -126,6 +212,21 @@ It is off by default. Switch it on for a figure that is looked at often, and lea
 
 This was one question about one library. If `why_not` keeps naming the same sentence, say in the goal what the answer should hold and what not.
 
+## While you were away
+
+`GET /activity?since=2026-06-01T18:00:00Z` answers what a person asks when they come back:
+
+| Field | |
+|---|---|
+| `done` | runs of standing agents and work in chats that agents opened, since then: how it ended, why it ran, what moved |
+| `working` | the same, going on now |
+| `coming` | what runs next, and when |
+| `waiting` | what waits for the person, as in `GET /waiting` |
+
+The app says since when: it knows when its person last looked. Without `since` it is a day.
+
+`GET /did` is the whole list, a page at a time (`limit`, `after`): what was done for the person and why. `kinds=run|paused|chat|remembered` picks some. Runs that told nothing are folded into one entry that says how many (`quiet`) and `since` when. Private chats are left out.
+
 ## Signed in at three in the morning
 
 Tokens are never stored. If your sign-in gives none (a user id is enough for your tools), there is nothing to do. If it gives one, tell keystone how to get a fresh one for somebody who isn't there:
@@ -139,6 +240,8 @@ class OurSignIn:
         token = await exchange_token_for(person.user_id)
         return person.model_copy(update={"token": SecretStr(token)}) if token else None
 ```
+
+A sign-in without tokens works without `again`, but then with the roles the person had when they set the agent up or last resumed it: whoever lost a role since keeps it there. Give your provider `again` for that too, and let it read the roles anew.
 
 This is the same `again` that lets another server take a chat's run over. Without it, setting up a standing agent is refused at once and says why. When it gives `None` later, the standing agent waits, the person is told once, and it goes on by itself when they are back. If they may not use the agent any more, it stops and says so.
 
@@ -154,6 +257,12 @@ standing:
   tries: 3
   tell_failures_after: 3
   run_minutes: 30
+  answer_hours: 72           # how long a run that asked waits
+  pause_unread: 10           # stop what nobody reads (default: never)
+  unread_days: 5             # and only after so many days
+  try_run: true              # people can try one out (default: off)
+  fewer: true                # "fewer like this" under its news (default: off)
+  webhooks: true             # other systems can wake one (default: off)
   keep_days: 90
 features: {standing: false}  # switches all of it off
 ```
@@ -165,9 +274,13 @@ features: {standing: false}  # switches all of it off
 | Route | |
 |---|---|
 | `GET /standing` | the caller's own. `can` lists what they may do with each now |
-| `POST /standing` | `{"name", "goal", "trigger": {"kind": …}, "entry", "tell", "drafts", "repeat", "channel"}`. It works from then on |
+| `POST /standing` | `{"name", "goal", "trigger": {"kind": …}, "entry", "tell", "drafts", "asks", "repeat", "needs", "if_missing", "keep", "channel", "depth"}`. It works from then on |
 | `GET`, `PATCH`, `DELETE /standing/{id}` | deleting stops a run it works on; its chat stays |
-| `POST /standing/{id}/confirm`, `/pause`, `/resume`, `/run` | `/run`: now, whatever its trigger says |
+| `POST /standing/{id}/confirm`, `/pause`, `/resume`, `/run` | `/run`: now, whatever its trigger says. The run is told what it waits for otherwise |
+| `POST /standing/{id}/try` | one run that changes nothing and lists what it would have done |
+| `POST /standing/{id}/seen` | the person looked at what it told |
+| `GET`, `POST /standing/{id}/hook` | the address and secret of its webhook; `POST` renews the secret |
+| `POST`, `DELETE /standing/news/{id}/fewer` | fewer like this |
 | `GET /standing/{id}/runs` | when, why, what moved, whether it was told, and whether the agent or code gave the answer |
 | `GET /standing/news?unseen=true`, `POST /standing/news/seen` | what the person was told; mark it as read, all of it or the `ids` given |
 | `GET /standing/news/stream` | the same as it comes: `keystone.standing.told` events, from `Last-Event-ID` on |
@@ -240,6 +353,13 @@ class NewScans(Trigger):
 ```yaml
 standing: {triggers: {new_scans: "library_app.triggers:NewScans"}}
 ```
+
+Two more things a trigger may say:
+
+- `catches_up = True`: after "resume all" it goes on from what it last saw, and so tells what happened during the pause.
+- `for_line(cls, figure, *, unit, above, below, every)`, a class method: somebody asks in a chat to be told "when it goes above 2,500". Return a trigger of yours where it suits this figure better than a look now and then, else `None`.
+
+An agent that may not work by itself (`standing.agents`) can still propose a job in a chat, for one that may.
 
 `display` holds the project's formats and words, for `words` and for `look.display` in `check`. Its settings come from the person who sets it up, so check them as you would any input. `look.read(recipe)` reads a held figure again as that person.
 

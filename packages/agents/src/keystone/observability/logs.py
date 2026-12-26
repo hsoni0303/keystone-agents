@@ -21,7 +21,8 @@ from keystone.observability.work import FAILED, HERE, REFUSED, Requested, Watche
 log = logging.getLogger("keystone.work")
 FIELDS = "keystone_fields"
 """Where a record carries more than its message: `log.info("…", extra={FIELDS: {...}})`."""
-TELL_ALL = {"httpx": logging.WARNING, "httpx2": logging.WARNING, "urllib3": logging.INFO, "mcp": logging.INFO}
+TELL_ALL = {"httpx": logging.WARNING, "httpx2": logging.WARNING, "urllib3": logging.INFO, "mcp": logging.INFO,
+            "anthropic": logging.INFO, "openai": logging.INFO, "groq": logging.INFO}
 """Libraries that log, below this level, each address they ask with the words that are searched for there, or whole
 messages. A level the app has set itself stays."""
 SAID = {"run": "run ended", "agent": "member ended", "model": "model called", "tool": "tool called",

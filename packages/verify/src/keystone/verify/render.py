@@ -6,13 +6,15 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, time
 from typing import Any, TypeVar
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
-from keystone.core.display import DEFAULT_DISPLAY, Display, figure, moment
+from keystone.core.display import AS_OF, COVERS, DEFAULT_DISPLAY, NOT_CHECKED, Display, figure, moment
 from keystone.core.pack import Labels
-from keystone.core.periods import covered, in_words
+from keystone.core.periods import BETWEEN, covered, in_words
 from keystone.core.references import BRACED, REFERENCE, bare, braced, cited_results, resolve, unit_of
 from keystone.core.render import in_cell, render
 from keystone.core.results import Results
@@ -24,9 +26,6 @@ M = TypeVar("M", bound=BaseModel)
 TABLE_ROWS = 50
 """Rows of a list that an answer shows; the text says how many there are."""
 ROWS_SHOWN, NOT_A_TABLE = phrase("{shown} of {total} rows shown."), phrase("[not a table: {}]")
-NOT_CHECKED = phrase("Not fully checked")
-"""How the line begins that says so under an answer."""
-AS_OF, COVERS = phrase("Data as of {}."), phrase("Figures cover: {}.")
 PARTS = {"caveats": phrase("Caveats"), "next_steps": phrase("Next steps"), "not_covered": phrase("Not covered"),
          "scope": phrase("Scope"), "assumptions": phrase("Assumptions"), "not_mine": phrase("For another member"),
          "open_questions": phrase("Open questions")}
@@ -90,8 +89,20 @@ def table_markdown(table: TableRef, results: Results, display: Display, labels: 
 
 
 def data_as_of(obj: BaseModel, results: Results, display: Display) -> str | None:
+    """When the figures were measured: a moment, or the first and the last day where they are of several, for the oldest
+    alone would make all of them look old."""
     stamps = [r.measured_at for r in cited_results(references_in(obj), results) if r.measured_at]
-    return moment(min(stamps), "datetime", display) if stamps else None
+    if not stamps:
+        return None
+    first, last = min(stamps), max(stamps)
+    days = [moment(_local(at, display).date(), "date", display) for at in (first, last)]
+    if days[0] != days[1]:
+        return display.say(BETWEEN, *days)
+    return days[0] if _local(first, display).time() == time() else moment(first, "datetime", display)
+
+
+def _local(at: datetime, display: Display) -> datetime:
+    return at.astimezone(ZoneInfo(display.timezone)) if at.tzinfo is not None else at
 
 
 def not_checked(doubts: Sequence[str], display: Display) -> str:

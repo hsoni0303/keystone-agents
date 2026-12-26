@@ -13,6 +13,8 @@ from keystone.core import ids
 from keystone.core.errors import Location, Problem, Severity, install
 from keystone.core.specs import AgentSpec, OrchestratorSpec
 
+OWN = "own"
+"""In `directs`: the agents that the person made."""
 Locate = Callable[[tuple[str | int, ...]], Location]
 
 
@@ -89,6 +91,15 @@ def _check_members(name: str, spec: OrchestratorSpec, agents: dict[str, AgentSpe
         problems.append(_problem("agents.no_members", f"{name} is an orchestrator with no members",
                                  locate(("agents", name)), "add members, or make it a worker"))
     return problems
+
+
+def _check_assistant(named: list[str], entry: list[str], locate: Locate) -> list[Problem]:
+    """A person has one assistant, and talks to it."""
+    problems = [_problem("agents.two_assistants", f"{' and '.join(named)} have `role: assistant`: a project has one",
+                         locate(("agents", named[1], "role")), "leave it to one of them")] if len(named) > 1 else []
+    return problems + [_problem("agents.assistant_no_entry", f"{name} is the assistant, and nobody can talk to it",
+                                locate(("agents", name, "role")), f"add {name} to `entry:`")
+                       for name in named if entry and name not in entry]
 
 
 def _cycles(agents: dict[str, AgentSpec]) -> list[list[str]]:
@@ -237,10 +248,23 @@ def check_agents(agents: dict[str, AgentSpec], entry: list[str], known: Known | 
     for name, spec in agents.items():
         if isinstance(spec, OrchestratorSpec):
             problems += _check_members(name, spec, agents, locate)
+            if spec.router is not None and spec.planning == "always":
+                problems.append(Problem(
+                    code="agents.router_unused", severity="warning", location=locate(("agents", name, "router")),
+                    message=f"{name}: a router hands a question to one member, and with `planning: always` all work "
+                            "goes through a plan", fix="use `planning: auto`, or no router"))
             if (d := depth(name, agents)) > spec.max_depth:
                 problems.append(_problem("agents.too_deep", f"{name}: its team nests {d} levels, over max_depth "
                                          f"{spec.max_depth}", locate(("agents", name, "max_depth"))))
         problems += _check_names(name, spec, known, locate)
+        problems += [_problem("agents.unknown_directed", f"{name}: directs names '{other}', which is not defined",
+                              locate(("agents", name, "directs", i)), f"define agents.{other}, or remove it there")
+                     for i, other in enumerate(spec.directs) if other != OWN and other not in agents]
+        problems += [_problem("agents.unknown_handed", f"{name}: hands_on_to names '{other}', which people can't ask",
+                              locate(("agents", name, "hands_on_to", i)), "name another agent of `entry:`")
+                     for i, other in enumerate(spec.hands_on_to)
+                     if other == name or other not in agents or (entry and other not in entry)]
+    problems += _check_assistant([name for name, spec in agents.items() if spec.role == "assistant"], entry, locate)
     for cycle in _cycles(agents):
         problems.append(_problem("agents.cycle", f"members form a cycle: {' -> '.join(cycle)}",
                                  locate(("agents", cycle[0], "members")), "remove one member from the cycle"))

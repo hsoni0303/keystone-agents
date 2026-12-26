@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from langchain_core.tools import BaseTool
 
 from keystone.computer import ComputerConfig, Computers, computer_tools
+from keystone.computer.ready import places
 from keystone.core.errors import Problem
 from keystone.core.features import Features
 from keystone.core.specs import AgentSpec
@@ -39,6 +40,11 @@ def computer_problems(agents: Mapping[str, AgentSpec], config: ComputerConfig, f
         return [Problem(code="computer.not_set_up", severity="warning",
                         message=f"{names} use a computer, but '{config.ssh.program}' is not installed here",
                         fix="install the OpenSSH client (computer.ssh.program)")]
+    if names and config.machine == "ready" and not places(config):
+        return [Problem(code="computer.not_set_up", severity="warning",
+                        message=f"{names} use a computer, but none stands ready in {config.ready.folder}",
+                        fix="start them with the file that `keystone computer compose` prints, and run keystone in a "
+                            "container that sees their folders (computer.ready.folder)")]
     if names and config.machine == "docker" and shutil.which(config.docker.binary) is None:
         return [Problem(code="computer.not_set_up", severity="warning",
                         message=f"{names} use a computer, but '{config.docker.binary}' is not installed here",

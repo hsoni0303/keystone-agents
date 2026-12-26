@@ -81,9 +81,11 @@ class Notes:
     async def delete(self, person: Principal, id: str) -> None:
         existing(await (await self.store()).delete(person.hashed_id(), id), f"note '{id}'")
 
-    async def search(self, person: Principal, asked: str | None = None) -> list[Note]:
-        """Those that share a word with what was asked, the best first; all without it, the last changed first."""
+    async def search(self, person: Principal, asked: str | None = None, *, thread: str | None = None) -> list[Note]:
+        """Those that share a word with what was asked, the best first; all without it, the last changed first.
+        `thread`: only those that belong to this stored chat."""
         there = await (await self.store()).page(person.hashed_id(), limit=self.config.most)
+        there = [n for n in there if thread is None or n.thread == thread]
         if not asked:
             return there
         scores = BM25([words(f"{n.title} {n.text}") for n in there]).scores(words(asked))

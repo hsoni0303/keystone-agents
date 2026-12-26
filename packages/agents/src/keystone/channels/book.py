@@ -4,31 +4,36 @@ Whoever may start a question in a chat (the server) says so with `start`."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from keystone.channels.config import ChannelsConfig
-from keystone.channels.rules import OPENED, ChannelError
-from keystone.channels.tools import open_channel_tool, open_thread_tool
-from keystone.core.check import named_by
+from keystone.channels.following import THERE, following_tools, work_there
+from keystone.channels.handing import HandsOn
+from keystone.channels.rules import OPENED, ChannelError, Worker
+from keystone.channels.sending import SendsOn
+from keystone.channels.tools import chat_along, open_channel_tool, open_thread_tool
+from keystone.channels.work import Threads, Work
+from keystone.core.check import OWN, named_by
 from keystone.core.errors import existing
 from keystone.core.hashing import new_id
 from keystone.core.principal import Principal
 from keystone.core.project import settings_of
 from keystone.core.run import RunContext
-from keystone.core.state import add_own_words
+from keystone.core.specs import AgentSpec
+from keystone.core.state import ENTRY, WITHHELD, add_own_words
 from keystone.storage import Channel, ChannelsHere, ChannelStore, LastingChannels
 from keystone.storage.shared import StoreInUse
-from keystone.tools import CHANNEL_TOOLS, OPEN_CHANNEL, OPEN_THREAD
+from keystone.tools import CHANGE_WORK, CHANNEL_TOOLS, FOLLOW_UP, OPEN_CHANNEL, OPEN_THREAD
 
 if TYPE_CHECKING:
     from keystone.agents import Keystone
+    from keystone.agents.build import Builder
 
 LONGEST_NAME = 80
 LONGEST_ABOUT = 500
-
-Start = Callable[[Principal, str, str, str, str, bool], Awaitable[None]]
-"""Ask a question in a new chat, once: the person, the chat's id, its title, the agent, the question, incognito."""
+LOOKED_THROUGH = 100
+"""Chats that agents opened for a person which are looked through, the newest first."""
 
 
 class Channels:
@@ -37,7 +42,12 @@ class Channels:
         """`config`: the project's `channels:` section unless given."""
         self.keystone = keystone
         self.config, self.given = settings_of(ChannelsConfig, "channels", keystone.project, config)
-        self.start: Start | None = None
+        self.threads: Threads | None = None
+        """Who works on the chats that agents open: the server."""
+        self.own: Callable[[Principal], Awaitable[Sequence[Worker]]] | None = None
+        """The agents that a person made, for agents that direct their `own`."""
+        self.removed: Callable[[Principal], Awaitable[Collection[str]]] | None = None
+        """The project's agents that a person does without."""
         self.on_open: list[Callable[[str, str], Awaitable[None]]] = []
         """Each called with a chat an agent opens and the one it is opened from (their stored threads)."""
         self.opening = asyncio.Lock()
@@ -48,7 +58,13 @@ class Channels:
         keystone.on_run.append(self._note)
         tools = keystone.builder.defined_tools
         if self.config.open_threads != "never":
-            tools.setdefault(OPEN_THREAD, open_thread_tool(self))
+            keystone.builder.extra_tools.append(self._opens)
+            if self.config.long_work == "send_on":
+                keystone.builder.extra_middleware.append(self._sends_on)
+        for tool in following_tools(self):
+            tools.setdefault(tool.name, tool)
+        keystone.builder.extra_middleware.append(self._hands_on)
+        keystone.builder.notes += [chat_along, work_there]
         if self.config.open_channels != "never":
             tools.setdefault(OPEN_CHANNEL, open_channel_tool(self))
         keystone.builder.forget()
@@ -57,6 +73,56 @@ class Channels:
         """Whether the project uses channels: it has the section, or an agent has one of the tools."""
         return self.keystone.features.channels and (
             self.given or named_by(CHANNEL_TOOLS, self.keystone.agents))
+
+    def _opens(self, spec: AgentSpec, builder: Builder) -> list[Any]:
+        """The tool of an agent that names it: it lists who that agent directs."""
+        there = OPEN_THREAD in spec.tool_names() and OPEN_THREAD not in builder.defined_tools
+        return [open_thread_tool(self, spec, builder.agents)] if there else []
+
+    @staticmethod
+    def _sends_on(spec: AgentSpec, _: Builder) -> list[Any]:
+        return [SendsOn()] if spec.role == "assistant" and OPEN_THREAD in spec.tool_names() else []
+
+    def _hands_on(self, spec: AgentSpec, builder: Builder) -> list[Any]:
+        return [HandsOn(self, spec, builder.agents)] if spec.hands_on_to else []
+
+    async def worker(self, person: Principal, directs: Sequence[str], name: str | None, itself: str) -> Worker:
+        """Who does a piece of work: one of those an agent directs, or where it directs nobody, the agent `itself`.
+        The person must be allowed to talk to them, and one they made is found by its name."""
+        if not directs:
+            return Worker(itself, itself)
+        may = self.at_work().may
+        gone = await self.removed(person) if self.removed is not None else ()
+        there = [Worker(n, n) for n in directs if n in self.keystone.agents and n not in gone and may(person, n)]
+        if OWN in directs and self.own is not None:
+            there += [w for w in await self.own(person) if may(person, w.agent)]
+        wanted = (name or "").strip().casefold()
+        found = next((w for w in there if w.name.casefold() == wanted), there[0] if not wanted and len(there) == 1
+                     else None)
+        if found is None:
+            raise ChannelError(f"there is no agent '{name or ''}' for this",
+                               fix=f"use one of: {', '.join(w.name for w in there)}" if there else "do the work here")
+        return found
+
+    def at_work(self) -> Threads:
+        if self.threads is None:
+            raise ChannelError("chats of their own are worked on by a server only", fix="do the work here")
+        return self.threads
+
+    async def work(self, person: Principal) -> list[Work]:
+        """What agents opened for the person lately, the newest first, each with how it stands."""
+        if self.threads is None:
+            return []
+        return await self.threads.stands(await (await self.store()).chats(
+            person.hashed_id(), by_agent=True, limit=LOOKED_THROUGH))
+
+    async def tells(self, ctx: RunContext) -> bool:
+        """Whether the person will be told when the work that this run gave away has ended."""
+        standing = self.keystone.services.get("standing")
+        if not self.config.tell_when_done or standing is None or ctx.incognito:
+            return False
+        told: bool = await standing.tells_of_work(ctx.principal, str(ctx.service(ENTRY)))
+        return told
 
     # what people do
 
@@ -105,13 +171,17 @@ class Channels:
         return next((c for c in await self.all(person) if not c.archived and c.name.casefold() == wanted), None)
 
     async def _note(self, ctx: RunContext) -> None:
-        """A run in a chat an agent opened may use what the person had said where it was opened."""
+        """A run in a chat an agent opened may use what the person had said where it was opened. One that can follow
+        work finds in its context what there is."""
         if not self or ctx.thread_id is None:
             return
         placed = await (await self.store()).placed(ctx.thread_id)
         if placed is not None and placed.by_agent:
             add_own_words(ctx, *placed.said)
             ctx.services[OPENED] = placed
+            ctx.services[WITHHELD] = {*(ctx.service(WITHHELD) or ()), OPEN_THREAD, FOLLOW_UP, CHANGE_WORK}
+        elif FOLLOW_UP in self.keystone.agents[str(ctx.service(ENTRY))].tool_names():
+            ctx.services[THERE] = await self.work(ctx.principal)
 
     async def _chat_deleted(self, thread: str) -> None:
         await (await self.store()).forget(thread)

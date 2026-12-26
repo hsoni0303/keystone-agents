@@ -1,9 +1,9 @@
 """Lasting storage in Postgres: LangGraph's checkpoints and store, what keystone's own runs hold, the record of every
 run with its events, the queues of questions, the list of chats, the requests people approve, the versions of edited
-agents, standing agents, channels, binders, shared chats, notes, skills, people's settings, what they are told, what
-is due for them, how fast they ask, what their questions used, to-do lists, answers with what was said of them, what
-was found to make agents better, people's connections and drafts, accounts of chat apps, live calls, and orders to a
-run on another server."""
+agents, agents people made, standing agents, channels, binders, shared chats, notes, skills, people's settings, what
+they are told, what is due for them, how fast they ask, what their questions used, to-do lists, answers with what was
+said of them, what was found to make agents better, people's connections and drafts, accounts of chat apps, live calls,
+and orders to a run on another server."""
 
 from keystone.storage.answers import AnswersHere, AnswerStore, LastingAnswers
 from keystone.storage.binders import Binder, BindersHere, BinderStore, Filed, LastingBinders
@@ -21,6 +21,7 @@ from keystone.storage.notes import LastingNotes, Note, NotesHere, NoteStore
 from keystone.storage.notices import LastingNotices, Notice, NoticesHere, NoticeStore
 from keystone.storage.orders import Order, Orders
 from keystone.storage.outbox import DraftsHere, DraftStore, LastingDrafts
+from keystone.storage.own_agents import LastingOwnAgents, OwnAgent, OwnAgentsHere, OwnAgentStore
 from keystone.storage.pace import LastingPace, PaceHere, PaceStore
 from keystone.storage.preferences import LastingPreferences, PreferencesHere, PreferenceStore
 from keystone.storage.queues import LastingQueues, QueuesHere, QueueStore
@@ -76,6 +77,7 @@ __all__ = [
            "LastingImprovements",
            "LastingNotes",
            "LastingNotices",
+           "LastingOwnAgents",
            "LastingPace",
            "LastingPreferences",
            "LastingQueues",
@@ -95,6 +97,9 @@ __all__ = [
            "NoticesHere",
            "Order",
            "Orders",
+           "OwnAgent",
+           "OwnAgentStore",
+           "OwnAgentsHere",
            "PaceHere",
            "PaceStore",
            "Placed",

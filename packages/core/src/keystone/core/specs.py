@@ -46,6 +46,10 @@ class AgentSpec(SpecPart):
     model: Any = Field(default=None, description="a named model (default: `default_model`)")
     effort: Effort | None = Field(default=None, description="how hard the model thinks")
     prompt: str | None = Field(default=None, description="its own instructions, added to keystone's: text or a file")
+    for_person: str | None = Field(default=None, description=(
+        "added to that when a person asks it and reads the answer: how it talks to them"))
+    for_lead: str | None = Field(default=None, description=(
+        "added to that when another agent asks it: how it reports"))
     base_prompt: str | None = Field(default=None, description=(
         "in place of keystone's own instructions for the kind: text or a file, with {label} and {description}"))
     skills: list[str] = Field(default_factory=list, description="folders of SKILL.md files it opens when it needs one")
@@ -68,6 +72,15 @@ class AgentSpec(SpecPart):
         "kinds of memory it uses (default: every kind there is, for an agent people talk to)"))
     guarantees: Guarantees = Field(default_factory=Guarantees, description="what its model sees of the data")
     limits: Limits = Field(default_factory=Limits, description="what one run may use")
+    role: Literal["assistant"] | None = Field(default=None, description=(
+        "`assistant`: the one agent that each person has for everything. It has one lasting chat with each "
+        "(`GET /assistant`), and hands longer work on where `channels.long_work` says so"))
+    directs: list[str] = Field(default_factory=list, description=(
+        "agents it may give a piece of work in a chat of its own, with the tool `open_thread`; `own`: also those the "
+        "person made (default: itself)"))
+    hands_on_to: list[str] = Field(default_factory=list, description=(
+        "agents it may give a person's question to, as it stands, who then answer it in the same chat in its place "
+        "(tool `hand_on`, there by itself)"))
     ask_user: bool | None = Field(default=None, description=(
         "may it stop to ask the person (default: orchestrators may)"))
     approval: list[str] = Field(default_factory=list, description="tools that wait for the person's approval")

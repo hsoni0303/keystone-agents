@@ -1,0 +1,64 @@
+# Computers that stand ready for agents (`computer: {machine: ready}`): keystone gives each to one person at a time and
+# needs no rights on Docker for it. Made by `keystone computer compose`; build the image first: `keystone computer build`.
+# Start it beside your keystone service, which must run in a container of the same machine and see these folders:
+#
+#   services:
+#     server:
+#       environment: {…}
+#       volumes:
+#         - browser-<N>:<FOLDER>/<N>/browser
+#         - net-<N>:<FOLDER>/<N>/net
+#         - commands-<N>:<FOLDER>/<N>/commands
+#
+# KEYSTONE_UID: the user keystone runs as in its container (10001 in deploy/server).
+
+x-computer: &computer
+  image: <IMAGE>
+  pull_policy: never
+  network_mode: none
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  runtime: <RUNTIME>
+  cpus: <CPUS>
+  mem_limit: <MEMORY>
+  memswap_limit: <MEMORY>
+  pids_limit: <PROCESSES>
+  ulimits: {core: 0}
+  logging: {driver: none}
+  restart: always                   # it ends when it is given back, and comes up again empty
+
+x-commands: &commands
+  <<: *computer
+  user: "<WORK_USER>:<WORK_USER>"
+  environment: {HOME: /home/work}
+  command: [/opt/keystone/venv/bin/python, -I, /opt/keystone/place.py, serve]
+  tmpfs:                            # its disk is memory: a program that fills it up can't fill the server's
+    - /home/work:rw,exec,nosuid,nodev,size=<HALF>,uid=<WORK_USER>,mode=0755
+    - /tmp:rw,nosuid,nodev,size=<QUARTER>,mode=1777
+
+x-browser: &browser
+  <<: *computer
+  user: "<HAND_USER>:<HAND_USER>"
+  shm_size: <QUARTER>
+  environment: {HOME: /home/agent, KEYSTONE_SCREEN: "<SCREEN>", KEYSTONE_DESKTOP: "<DESKTOP>"}
+  command: [/opt/keystone/venv/bin/python, -I, /opt/keystone/place.py, serve,
+            /opt/keystone/venv/bin/python, -I, /opt/keystone/hand.py, serve]
+  tmpfs:
+    - /home/agent:rw,nosuid,nodev,size=<QUARTER>,uid=<HAND_USER>,mode=0700
+    - /home/work:rw,nosuid,nodev,noexec,size=<QUARTER>,uid=<HAND_USER>,mode=0755
+    - /run/keystone:rw,nosuid,nodev,noexec,size=32m,uid=<HAND_USER>,mode=0700
+    - /tmp:rw,nosuid,nodev,size=<QUARTER>,mode=1777
+
+services:
+# --- each computer
+  commands-<N>:                      # no way to any network, not even keystone's
+    <<: *commands
+    volumes: ["commands-<N>:/run/place"]
+  browser-<N>:
+    <<: *browser
+    volumes: ["browser-<N>:/run/place", "net-<N>:/run/net:ro"]
+# --- volumes
+  browser-<N>: {driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=<HAND_USER>,mode=0755,nosuid,nodev,noexec"}}
+  net-<N>: {driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=${KEYSTONE_UID:-10001},mode=0755,nosuid,nodev,noexec"}}
+  commands-<N>: {driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=<WORK_USER>,mode=0755,nosuid,nodev,noexec"}}

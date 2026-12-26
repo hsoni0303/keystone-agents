@@ -25,6 +25,10 @@ keystone serve -p examples/library
 3. The server works on both, also when the person closes the page or the server restarts.
 4. `GET /threads/{id}/opened` shows how each stands: `working`, `waiting` (for the person), `finished`, `failed` or `cancelled`.
 
+By default the new chat goes to the agent the person talks with. `directs: [analyst]` on an agent names others it may give work to; `own` stands for the agents the person made. The person's message goes along word for word. What the model adds is a title and, where the message doesn't say it, which part of it this chat is for (`about`). "Do the same for Hill" needs the chat it was said in: `with_chat` gives the last messages along.
+
+With three more tools an agent follows such work: `work_status` (how each piece stands, and its result), `follow_up` (a change or a further question, in the same chat) and `change_work` (stop, resume, delete; also change the time of a [standing agent](standing-agents.md)). The person is asked before anything is deleted or a job is changed. [One assistant that hands work on](assistant.md) puts it all together.
+
 If only people should make channels, add an empty `channels: {}` to the project and name no tool.
 
 ## Settings
@@ -34,6 +38,8 @@ If only people should make channels, add an empty `channels: {}` to the project 
 | `channels.open_threads` | `allow` | whether an agent with the tool opens threads: by itself (`allow`), after the person's yes (`ask`), or not (`never`) |
 | `channels.open_channels` | `ask` | the same for channels |
 | `channels.threads_per_question` | 5 | threads one question may open |
+| `channels.tell_when_done` | `false` | the person is told [when such work has ended](assistant.md#being-told-when-it-has-ended) |
+| `channels.long_work` | `here` | `send_on`: longer work [leaves the assistant's chat](assistant.md#longer-work-leaves-the-chat), by code |
 | `channels.most` | 50 | open channels a person may have |
 
 `features.channels: false` switches all of it off.
@@ -47,6 +53,7 @@ If only people should make channels, add an empty `channels: {}` to the project 
 | `GET /channels/{id}/threads` | its threads, the newest first, in pages (`limit`, `after`) |
 | `PUT /threads/{id}/channel` | place a thread: `{"channel": "…"}`, or `null` for none |
 | `GET /threads/{id}/opened` | what agents opened from a thread |
+| `GET /work` | all that agents opened for the person, the newest first, in pages: each as in `GET /threads`, with `depth`, `channel` and `asked_in` (the chat it was opened from) |
 
 Everything belongs to one person. Somebody else's channel or thread is answered with 404.
 

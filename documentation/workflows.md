@@ -36,9 +36,10 @@ It fills in a form, never code:
 ```
 
 - **`each`** is the list to go through: one it holds, or an earlier phase. Leave it out, and the phase is one piece of work.
+- **`items`** instead of `each`: things the person named themselves in the chat ("compare Bath, York and Leeds"). Code checks that the person did name each of them.
 - **`where`** picks rows, as in `query`.
 - **`need`** is the request. `{item.letter}` is filled in from the row.
-- **`gives`** are the fields each piece hands back: a text, one word of a set (`options`), yes or no (`yes_no`), or a `figure`, with its `unit` where one is known (`min`), so that all rows have the same.
+- **`gives`** are the fields each piece hands back: a text, one word of a set (`options`), yes or no (`yes_no`), or a `figure`, with its `unit` where one is known (`min`), so that all rows have the same. A member hands in these fields and its caveats, and no report around them; where it has a `report.schema` of your own, that stays whole.
 
 Each phase becomes one list (`ph1`, `ph2`), with the row, the fields, the member's call and how it went. The lead queries, ranks and cites it as any other list.
 
@@ -46,7 +47,7 @@ Each phase becomes one list (`ph1`, `ph2`), with the row, the fields, the member
 
 - **It checks everything first.** A wrong column, an unknown member or a missing list goes back to the lead with all mistakes at once. Nothing has run by then.
 - **It counts first.** A later phase never has more pieces than the one it builds on, so the most it can take is known before it begins.
-- **Figures keep their source.** A figure is a reference to what the member read, or stands in a text it read: `35 ({p1.text})`. Code looks for it there. What was not said stays empty, and is not a zero. The member's report passes the same checks as always.
+- **Figures keep their source.** A figure is a reference to what the member read, or a number that stands in a text it read. Code looks for it there, notes the source and converts it to the unit asked for (`9 kW` is 9,000 W). A number that stands nowhere goes back to the member. What was not said stays empty, and is not a zero. What the member hands in passes the same checks as always.
 - **A piece that fails is a row that says why.** Later phases go on with those that were finished. A report that went out with remarks counts as failed here.
 - **Finished work is kept.** If the lead asks for the same again, or the server restarts, only what is missing is done.
 - **It stops when the question must stop:** at the person's "answer now", when time is up, and at your [limits](bounds-and-aim.md). What was finished is there to answer with.
@@ -67,11 +68,17 @@ Where nobody can be asked, as in a [standing agent](standing-agents.md), no more
 | Event | When | Data |
 |---|---|---|
 | `workflow.started` | the lead's phases passed the checks | `title`, `phases`: each with `id`, `member`, `each` |
-| `workflow.phase_started` | a phase begins | `id`, `member`, `pieces` |
+| `workflow.phase_started` | a phase begins | `id`, `member`, `pieces`, `labels`: what each piece is about, in order |
+| `workflow.piece_started` | a member begins with a piece | `phase`, `nr` (from 1), `label`, `call_id` |
+| `workflow.piece_ended` | the piece ended | `phase`, `nr`, `status` (`done`, `failed`, `not_run`), `problem`, `call_id` |
 | `workflow.phase_ended` | a phase ended | `id`, `result`, `pieces`, `done`, `failed`, `not_run` |
 | `workflow.ended` | all is done, or it was stopped | `title`, `results` |
 
-Each piece also sends `delegation.started` and `delegation.finished`, as every member's call. The question to the person carries `pieces`: how many each phase may take.
+Each piece also sends `delegation.started` and `delegation.finished`, as every member's call. What was done stays with the chat: `GET /threads/{id}/workflows` lists each phase with its pieces.
+
+`POST /threads/{id}/calls/{call_id}/stop` stops one piece, or one member that the lead asked with `delegate`. The others go on, and the lead is told that the person stopped it.
+
+The question to the person carries `pieces`: how many each phase may take.
 
 ## What we measured
 

@@ -16,7 +16,10 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from keystone.agents.answer_now import ALLOWED as FINISHING_TOOLS
 from keystone.agents.answer_now import held
+from keystone.agents.closing import left as left_after_research
+from keystone.agents.closing import over as research_over
 from keystone.agents.plans import stop_plans
+from keystone.agents.same_again import ROUNDS, refused_again
 from keystone.agents.spending import ALLOWED, PURSE, Purse, Reached, Spending, SpentUpError
 from keystone.core.middleware import RequestMiddleware, ToolHandler, ToolOutcome, not_run, offered
 from keystone.core.question import GO_ON as YES
@@ -32,6 +35,7 @@ from keystone.core.state import (
     REMINDER_NAME,
     SPENT_UP,
     SUBMITTING,
+    question_at,
     read,
 )
 from keystone.core.words import phrase
@@ -42,6 +46,8 @@ GRACE_S = 60
 """How long an agent may take to finish once its time is up, before the call that must be its last."""
 PUT_AWAY = " Only tools that finish or work with what is held are left to you: the others are put away, not missing."
 TIME_UP = "Time is up for this task: finish now with what you have, and say what is unfinished." + PUT_AWAY
+GOING_ROUND = ("You keep asking for what you have read already: finish now with what you hold, and say what is "
+               "missing.") + PUT_AWAY
 CALLS_UP = ("You have made the {many} calls that this task may take: finish now with what you have, and say what is "
             "unfinished.") + PUT_AWAY
 USED_UP = ("The limit on what this question may use is reached: finish now with what you hold, and say what is "
@@ -50,6 +56,8 @@ SAID = " The person said: {said}"
 GO_ON = "The person lets the work go on."
 AGAIN = " A member that stopped early at the limit may be asked for the rest."
 NOT_RUN = "Not run: {why}. Finish with what you have."
+ENOUGH_OF = ("Not run: this task may take {most} calls of {names}, and they are made. Work with what you hold, and say "
+             "what is missing.")
 ASKED_ABOUT = "_limits_asked_about"
 """The service with the limits the person is being asked about."""
 NEVER_FINISHED = phrase("I could not finish this within the limits of a question.")
@@ -57,6 +65,8 @@ NO = phrase("Answer with what there is")
 QUESTION_USED = phrase("This question has used {}. Go on, for up to as much again?")
 DAY_USED = phrase("Your questions of today have used {}. Go on, for up to as much again?")
 AMOUNT = phrase("{used} of {limit}")
+FOUND = 12
+"""Findings of a research that go out as they are where no answer was written."""
 SHOWN = 20
 """Results that the person's app is told of when they are asked: what the run holds so far, the newest."""
 
@@ -116,10 +126,14 @@ class Bounds(RequestMiddleware[BoundsState]):
             return {FINISHING: LAST_TO_FINISH if late else calls + 1}
         if left is not None and left <= 0:
             return _finish(TIME_UP)
+        if (ended := research_over(self.spec, ctx, state["messages"])) is not None:
+            return {**_note(ended[0]), FINISHING: ended[1]}
         for made, most, what in ((model, self.spec.limits.model_calls, "model"),
                                  (tools, self.spec.limits.tool_calls, "tool")):
             if most and made >= most:
                 return _finish(CALLS_UP.format(many=f"{most} {what}"))
+        if refused_again(state["messages"]) >= ROUNDS:
+            return _finish(GOING_ROUND)
         if self.spending is not None and (reached := self.spending.reached(ctx)):
             return await self._used_up(ctx, self.spending, reached)
         ctx.services.pop(ASKED_ABOUT, None)
@@ -130,8 +144,9 @@ class Bounds(RequestMiddleware[BoundsState]):
         if self.helper:
             return {"jump_to": "end"}
         said = ctx.display.say(NEVER_FINISHED) if self._is_top(ctx) else NEVER_FINISHED
-        target, obj = ("answer", Answer(summary=said)) if isinstance(self.spec, OrchestratorSpec) else (
-            "report", Report(findings=[said]))
+        found = _found(ctx)
+        target, obj = ("answer", Answer(summary=said, points=found)) if isinstance(self.spec, OrchestratorSpec) else (
+            "report", Report(findings=[said, *found]))
         return {"jump_to": "end", FINAL: final_record(
             target, obj, ctx, [Issue("limits", "", "it ended without an answer")])}
 
@@ -164,7 +179,9 @@ class Bounds(RequestMiddleware[BoundsState]):
         """An agent that is to finish is offered only what helps it to, and with its last call only the handing in."""
         calls = read(request.state, FINISHING)
         if calls is None:
-            return request
+            after = left_after_research(self.spec, request.state["messages"])
+            return request if after is None else request.override(
+                tools=[t for t in request.tools if offered(t) in after])
         last = calls >= LAST_TO_FINISH
         may = FINISHING_TOOLS if not last else (*SUBMITTING, *EDITING) if read(request.state, DRAFT) else SUBMITTING
         tools = [t for t in request.tools if offered(t) in may]
@@ -173,9 +190,28 @@ class Bounds(RequestMiddleware[BoundsState]):
     async def awrap_tool_call(self, request: ToolCallRequest, handler: ToolHandler) -> ToolOutcome:
         ctx = current(request.runtime)
         self._ready(ctx)
-        if request.state.get(FINISHING) is None or request.tool_call["name"] in FINISHING_TOOLS:
-            return await handler(request)
+        name = request.tool_call["name"]
+        if request.state.get(FINISHING) is None or name in FINISHING_TOOLS:
+            after = left_after_research(self.spec, request.state["messages"])
+            if after is not None and name not in after:
+                return not_run(request, NOT_RUN.format(why="the research is done"))
+            used_up = self._enough_of(request)
+            return await handler(request) if used_up is None else not_run(request, used_up)
         return not_run(request, NOT_RUN.format(why="the time, the calls or what this question may use is up"))
+
+    def _enough_of(self, request: ToolCallRequest) -> str | None:
+        """Why this call is one too many of its kind (`limits.tools`). They are counted from the newest message of the
+        person, or of the lead, in the order the model made them: calls of one round run side by side."""
+        messages = request.state["messages"]
+        for names, most in self.spec.limits.tools.items():
+            kind = {name.strip() for name in names.split(",")}
+            if request.tool_call["name"] not in kind:
+                continue
+            asked = [call["id"] for m in messages[question_at(messages) + 1:] if isinstance(m, AIMessage)
+                     for call in m.tool_calls if call["name"] in kind]
+            if request.tool_call["id"] in asked[most:]:
+                return ENOUGH_OF.format(names=" and ".join(sorted(kind)), most=most)
+        return None
 
     async def aafter_agent(self, state: BoundsState, runtime: Any) -> dict[str, Any] | None:
         ctx = current(runtime)
@@ -183,6 +219,11 @@ class Bounds(RequestMiddleware[BoundsState]):
             await self.spending.settle(ctx)
             ctx.emit("run.spent", **self.spending.facts(ctx))
         return None
+
+
+def _found(ctx: RunContext) -> list[str]:
+    """What a research found, for an answer that nobody wrote."""
+    return [row["says"] for r in ctx.results.all("evidence") for row in r.value["rows"][:FOUND]]
 
 
 def _last_calls(messages: list[Any]) -> list[Any]:

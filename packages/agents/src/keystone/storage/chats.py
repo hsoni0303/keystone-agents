@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from hashlib import md5
 from typing import Any, Protocol
 
 from keystone.core.finding import has, words_in
@@ -71,8 +72,10 @@ class ChatStore(Protocol):
 
     async def get(self, thread: str) -> Chat | None: ...
 
-    async def page(self, owner: str, *, archived: bool, limit: int, after: Place | None = None) -> list[Chat]:
-        """The person's chats, the one last used first. `after`: the last one's `updated_at` and thread."""
+    async def page(self, owner: str, *, archived: bool, limit: int, after: Place | None = None,
+                   without: str | None = None) -> list[Chat]:
+        """The person's chats, the one last used first. `after`: the last one's `updated_at` and thread. `without`:
+        how the ids begin of those that are left out."""
         ...
 
     async def change(self, thread: str, **changes: Any) -> Chat | None:
@@ -125,8 +128,10 @@ class ChatsHere:
     async def get(self, thread: str) -> Chat | None:
         return self._chats.get(thread)
 
-    async def page(self, owner: str, *, archived: bool, limit: int, after: Place | None = None) -> list[Chat]:
-        return paged((c for c in self._chats.values() if c.owner == owner and c.archived == archived),
+    async def page(self, owner: str, *, archived: bool, limit: int, after: Place | None = None,
+                   without: str | None = None) -> list[Chat]:
+        return paged((c for c in self._chats.values() if c.owner == owner and c.archived == archived
+                      and not (without and c.id.startswith(without))),
                      lambda c: (c.updated_at, c.thread), limit, after)
 
     async def change(self, thread: str, **changes: Any) -> Chat | None:
@@ -153,7 +158,9 @@ class ChatsHere:
 
     async def say(self, thread: str, said: Sequence[Exchange]) -> None:
         if thread in self._chats:
-            self._said[thread] = {one.id: one for one in said} | self._said.get(thread, {})
+            new = {one.id: one for one in said}
+            self._said[thread] = {id: one for id, one in self._said.get(thread, {}).items()
+                                  if not said or one.at < said[0].at} | new
 
     def _open_ones(self, owner: str) -> list[Chat]:
         return [c for c in self._chats.values() if c.owner == owner and not c.incognito]
@@ -195,11 +202,12 @@ class LastingChats:
         return await self._one(f"SELECT {COLUMNS} FROM keystone_chat WHERE thread = %s AND deleted_at IS NULL",
                                (thread,))
 
-    async def page(self, owner: str, *, archived: bool, limit: int, after: Place | None = None) -> list[Chat]:
+    async def page(self, owner: str, *, archived: bool, limit: int, after: Place | None = None,
+                   without: str | None = None) -> list[Chat]:
         page, place = newest("updated_at", limit, after, id="thread")
         return [Chat(**row) for row in await self.storage.rows(
-            f"SELECT {COLUMNS} FROM keystone_chat WHERE owner = %s AND archived = %s AND deleted_at IS NULL{page}",
-            (owner, archived, *place))]
+            f"SELECT {COLUMNS} FROM keystone_chat WHERE owner = %s AND archived = %s AND deleted_at IS NULL "
+            f"AND (%s::text IS NULL OR NOT starts_with(id, %s)){page}", (owner, archived, without, without, *place))]
 
     async def change(self, thread: str, **changes: Any) -> Chat | None:
         if not changes:
@@ -231,13 +239,19 @@ class LastingChats:
                 (thread,))).fetchone()
             if chat is None:
                 return
-            kept = {row["id"] for row in await (await conn.execute(
-                "SELECT id FROM keystone_exchange WHERE thread = %s", (thread,))).fetchall()}
+            if said:  # a question that was changed took those after it away
+                await conn.execute("DELETE FROM keystone_exchange WHERE thread = %s AND at >= %s AND id <> ALL(%s)",
+                                   (thread, said[0].at, [one.id for one in said]))
+            kept = {row["id"]: row["mark"] for row in await (await conn.execute(
+                "SELECT id, md5(question || answer) AS mark FROM keystone_exchange WHERE thread = %s", (thread,)
+                )).fetchall()}
             for one in said:
-                if one.id not in kept:
+                if kept.get(one.id) != md5((one.question + one.answer).encode(), usedforsecurity=False).hexdigest():
                     await conn.execute(
                         "INSERT INTO keystone_exchange (thread, id, owner, question, answer, at, words) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, array_to_tsvector(%s::text[])) ON CONFLICT DO NOTHING",
+                        "VALUES (%s, %s, %s, %s, %s, %s, array_to_tsvector(%s::text[])) ON CONFLICT (thread, id) "
+                        "DO UPDATE SET question = EXCLUDED.question, answer = EXCLUDED.answer, at = EXCLUDED.at, "
+                        "words = EXCLUDED.words",
                         (thread, one.id, chat["owner"], one.question, one.answer, one.at, one.words))
 
     async def unsearched(self, owner: str, limit: int) -> list[Chat]:

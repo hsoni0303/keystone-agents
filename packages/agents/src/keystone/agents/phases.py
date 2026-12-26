@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Annotated, Any, Literal
 
@@ -22,20 +23,25 @@ from pydantic import (
 
 from keystone.core.display import Display
 from keystone.core.errors import KeystoneError
-from keystone.core.references import BRACED, Resolved, bare, find_all, resolve, strings, unresolved_reason
+from keystone.core.references import BRACED, Resolved, bare, find_all, ref_to, resolve, strings, unresolved_reason
 from keystone.core.results import Result, Results
 from keystone.core.specs import AgentSpec, OrchestratorSpec, WorkerSpec
 from keystone.core.strict import Strict
-from keystone.core.units import normalize_unit
-from keystone.tools.rows import Table, Where, columns_of
-from keystone.verify.numbers import count_numbers, written_numbers
-from keystone.verify.schemas import Answer, NotShown, Report, schema_of
+from keystone.core.units import comparable, measure, normalize_unit
+from keystone.tools.rows import UNIT, Table, Where, columns_of
+from keystone.verify.held import walk
+from keystone.verify.numbers import count_numbers, in_digits, written_numbers
+from keystone.verify.protocols import CheckContext, Issue, check
+from keystone.verify.schemas import Answer, Handed, NotShown, Report, schema_of
 
 PIECES = "_pieces"
 """The service with what each finished piece handed back."""
 AT_ONCE = "_pieces_at_work"
 """The service with the calls that are at work as pieces, side by side."""
+STOPPABLE = "_stoppable"
+"""The service with the task of each call that the person can stop by itself."""
 ITEM = "item"
+LABEL = 80
 CALL, STATUS, PROBLEM = "call", "status", "problem"
 ADDED = (CALL, STATUS, PROBLEM)
 """The columns code adds to a phase's rows."""
@@ -73,6 +79,8 @@ class Phase(Strict):
     each: str | None = Field(None, description=(
         "One piece for each row of this list: a held one ({p1.rows}), or the id of an earlier phase, for the rows it "
         "finished. Left out: the phase is one piece"))
+    items: list[str] = Field(default_factory=list, description=(
+        "Instead of `each`: things the person named themselves, word for word, one piece for each: {item.name}"))
     where: list[Where] = Field(default_factory=list, description="Only the rows of `each` that match")
     gives: list[Give] = Field(default_factory=list, description="What each piece hands back; needed with `each`")
 
@@ -83,6 +91,8 @@ class Phase(Strict):
 
     @model_validator(mode="after")
     def _rows_of_a_list(self) -> Phase:
+        if self.items and self.each is not None:
+            raise ValueError(f"{self.id}: name the list in `each` or its things in `items`, not both")
         if self.where and self.each is None:
             raise ValueError(f"{self.id}: `where` picks rows of `each`: name the list")
         return self
@@ -123,6 +133,12 @@ def rows_of(phase: Phase, results: Results, held: dict[str, str]) -> Table:
     given = [w.model_copy(update={"value": with_phases(w.value, held)}) for w in phase.where]
     data.where(given, results)
     return data
+
+
+def label_of(row: dict[str, Any]) -> str:
+    """What a person knows a piece by: the first thing its row says."""
+    said = next((str(v) for c, v in row.items() if not c.startswith(UNIT) and isinstance(v, str | int)), "")
+    return said if len(said) <= LABEL else said[:LABEL - 1] + "…"
 
 
 def with_phases(value: Any, held: dict[str, str]) -> Any:
@@ -233,8 +249,8 @@ def _base(spec: AgentSpec) -> type[BaseModel]:
 
 
 _NONE = frozenset({"", "null", "none", "n/a", "na", "-", "—"})
-_AS_STATED = ("write it as a reference, {p1.total}; one that only stands in a text as it stands there, with the text "
-              "behind it: 35 ({p1.text}); null when there is none")
+_AS_STATED = ("the number as what you read says it, code finds it there: 35; or the reference in braces of a figure "
+              "you hold; null when there is none")
 
 
 def _none_said(value: Any) -> Any:
@@ -243,30 +259,75 @@ def _none_said(value: Any) -> Any:
 
 
 def _stated(value: str) -> str:
-    if not find_all(value):
+    if not find_all(value) and not any(c.isdigit() for c in value):
         raise ValueError(_AS_STATED)
     return value
 
 
 Stated = Annotated[str, AfterValidator(_stated), NotShown()]
 """A figure by reference, or as a text states it with the reference to the text."""
+
+
+@dataclass(frozen=True)
+class HandedFigure:
+    """Marks a figure among a phase's fields, with the unit it is asked for in."""
+
+    unit: str | None
+
+
 _TYPES: dict[str, Any] = {"text": str, "figure": Stated, "yes_no": bool}
+_UNIT_WORD = re.compile(r"\s?([A-Za-z]+)\b")
 UNKNOWN = "null when it is not known or there is none"
 
 
-def figure_of(said: str, results: Results, display: Display) -> tuple[Any, str | None] | str:
-    """The value and unit a piece hands back for a figure, or what is wrong with it."""
-    ref = find_all(said)[0]
-    found = resolve(ref, results)
+def _amounts(text: str, unit: str | None, display: Display) -> Iterator[tuple[set[float], float, str | None, bool]]:
+    """The numbers a text states: how each may be written, its value in `unit`, its own unit where none is asked,
+    and whether it is written in the kind of `unit`."""
+    asked = measure(unit)
+    for one in in_digits(text, frozenset(), display):
+        word = _UNIT_WORD.match(text, one.end)
+        own = measure(word[1]) if word else None
+        if one.value is None or (asked and own and asked[0] != own[0]):
+            continue
+        if asked and own:
+            value = round(one.value * own[1] / asked[1], 9)
+            yield {one.value, value}, value, None, True
+        else:
+            yield {one.value}, one.value, f"quantity:{word[1]}" if word and own and unit is None else None, False
+            if own and own[1] != 1 and unit is None:
+                yield {one.value * own[1]}, one.value * own[1], f"quantity:{own[0]}", False
+
+
+def _read_by(call: str, results: Results) -> dict[str, str]:
+    """Every text that a call has read, or that was read here, by its reference."""
+    held, before = (results.child(call), f"{call}.") if call else (results, "")
+    return {before + ref_to(r.id, path): node for r in held.all() if r.outside
+            for path, node in walk(r.value, []) if isinstance(node, str)}
+
+
+def figure_of(said: str, results: Results, display: Display, unit: str | None = None, call: str = ""
+              ) -> tuple[Any, str | None, str | None] | str:
+    """The value, unit and reference of a figure that a piece hands back, or what is wrong with it. A model finds the
+    number in what it read and then slips on how to cite or convert it. So code looks for it in the text it names, or
+    in those that `call` has read, and gives it in `unit`. A 0 that stands nowhere says that there is none."""
+    refs, own = find_all(said), BRACED.sub(" ", said)
+    typed = written_numbers(own, display) if count_numbers(own, display) == 1 else set()
+    found = next((f for ref in refs if (f := resolve(ref, results)) is not None), None)
+    if found is not None and found.is_figure and (not typed or found.value in typed):
+        return (found.value, found.unit, found.ref) if comparable(found.unit, unit or found.unit) \
+            else f"it is in {found.unit}, not in {unit}"
+    texts = {found.ref: "\n".join(strings(found.value))} if found is not None else _read_by(call, results)
+    there = {(value, its, ref) for ref, text in texts.items()
+             for ways, value, its, of_unit in _amounts(text, unit, display) if (ways & typed if typed else of_unit)}
+    if len({(value, its) for value, its, _ in there}) == 1:
+        return min(there)
+    if typed == {0}:
+        return None, None, None
     if found is None:
-        return unresolved_reason(ref, results)
-    own = BRACED.sub(" ", said)
-    if not (typed := count_numbers(own, display)):
-        return f"{{{ref}}} is no figure" if isinstance(found.value, list | dict) or not found.is_figure \
-            else (found.value, found.unit)
-    there = {n for text in strings(found.value) for n in written_numbers(text, display)}
-    stated = written_numbers(own, display) & there
-    return (max(stated), None) if typed == 1 and stated else f"{{{ref}}} doesn't say {said!r}"
+        return unresolved_reason(refs[0], results) if refs else f"nothing it read says {said!r}"
+    if typed and (same := typed & written_numbers(texts[found.ref], display)):  # as words say it
+        return max(same), None, found.ref
+    return f"{{{found.ref}}} doesn't say {said!r}" if typed else f"{{{found.ref}}} is no figure"
 
 
 @lru_cache(maxsize=256)
@@ -276,6 +337,8 @@ def _schema(base: type[BaseModel], gives: str) -> type[BaseModel]:
         kind: Any = Literal[tuple(one.options)] if one.options else _TYPES[one.kind]
         if "none" not in map(str.lower, one.options or ()):
             kind = Annotated[kind | None, BeforeValidator(_none_said)]
+        if one.kind == "figure":
+            kind = Annotated[kind, HandedFigure(one.unit)]
         how = _AS_STATED if one.kind == "figure" else UNKNOWN
         fields[one.name] = (kind, Field(description=f"{one.what}; {how}"))
     # the name says what is in it: two agents that differ in their fields only are two agents
@@ -284,10 +347,28 @@ def _schema(base: type[BaseModel], gives: str) -> type[BaseModel]:
     return made
 
 
-def handing_in(spec: AgentSpec, gives: Sequence[Give]) -> AgentSpec:
-    """The member as it works in a phase: what it hands in has the phase's fields too."""
+@check("handed")
+def _handed(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
+    """The figures of a phase's fields stand in what the piece read. It hears so while it can still correct them."""
+    figures = [(name, mark.unit) for name, field in type(obj).model_fields.items() for mark in field.metadata
+               if isinstance(mark, HandedFigure)]
+    return [Issue("handed", name, f"{found}: {_AS_STATED}") for name, unit in figures
+            if isinstance(said := getattr(obj, name), str)
+            and isinstance(found := figure_of(said, ctx.results, ctx.display, unit), str)]
+
+
+def handing_in(spec: AgentSpec, gives: Sequence[Give], alone: bool = False) -> AgentSpec:
+    """The member as it works in a phase: what it hands in has the phase's fields too. `alone`: only they are read,
+    so our own report is left out with its findings and claims; a report of the project's own stays whole."""
     if not gives or spec.ending is None:
         return spec
-    schema = _schema(_base(spec), json.dumps([g.model_dump() for g in gives], sort_keys=True))
+    base = Handed if alone and _base(spec) is Report else _base(spec)
+    schema = _schema(base, json.dumps([g.model_dump() for g in gives], sort_keys=True))
     where = "report" if isinstance(spec, WorkerSpec) else "answer"
-    return spec.model_copy(update={where: spec.ending.model_copy(update={"schema_": schema})})
+    checks = {"handed": "send_back", **spec.ending.checks}
+    return spec.model_copy(update={where: spec.ending.model_copy(update={"schema_": schema, "checks": checks})})
+
+
+def hands_in_fields(spec: AgentSpec) -> bool:
+    """It works in a phase and hands in its fields, with no report around them."""
+    return isinstance(spec, WorkerSpec) and issubclass(_base(spec), Handed)

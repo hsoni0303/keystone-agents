@@ -17,12 +17,14 @@ from keystone.agents.answer_now import ask_answer_now
 from keystone.agents.build import Builder
 from keystone.agents.editions import REPLACED, TEAM, works_with
 from keystone.agents.keeping import Runs
+from keystone.agents.members import stop_call
 from keystone.agents.plans import stop_plans
 from keystone.agents.reply import Reply
 from keystone.agents.requests import Requests
 from keystone.agents.slow import slow_work
 from keystone.agents.spending import Spending
 from keystone.agents.steering import steer as send_steer
+from keystone.core.depth import DEPTH, depth_named
 from keystone.core.errors import ConfigError, NotFoundError, SeveralQuestionsError
 from keystone.core.events import STREAM_KEY, Event
 from keystone.core.features import Features
@@ -64,6 +66,8 @@ class Asking:
     """Each told of a question that comes or goes on, before the agent works: what it should find in the context."""
     on_end: list[OnEnd]
     """Each told once a run stopped working, before the person has its answer."""
+    depth_of: Callable[[RunContext], Awaitable[str | None]] | None = None
+    """How deep a chat works where the question does not say."""
     _live: dict[str, RunContext]
 
     def reads_files(self, name: str | None = None) -> bool:
@@ -104,8 +108,11 @@ class Asking:
         """A new question to `agent` on `ctx`'s chat (`ask` calls it; so does whoever runs a graph itself). It works
         with the agents as they are now, whatever becomes of them meanwhile."""
         await self.prepare()
-        works_with(ctx, self.builder)
         ctx.services[ENTRY] = agent or self._default_agent()
+        if ctx.service(DEPTH) is None and self.depth_of is not None:
+            ctx.services[DEPTH] = await self.depth_of(ctx)
+        ctx.services[DEPTH] = depth_named(self.builder.depths, ctx.service(DEPTH))
+        works_with(ctx, self.builder.at(ctx.service(DEPTH)))
         await self.runs.begin(ctx, agent)
         await asyncio.gather(self.requests.note_chat(ctx), self.memory.note(ctx))
         await self._noted(ctx)
@@ -131,11 +138,13 @@ class Asking:
 
     def graph(self, ctx: RunContext, agent: str | None = None) -> Any:
         """The agent's graph, in the version `ctx`'s run began with."""
-        return self.compile(agent, team=ctx.service(TEAM))
+        return self.compile(agent or ctx.service(ENTRY), team=ctx.service(TEAM))
 
     async def graph_of(self, thread_id: str, agent: str | None = None) -> Any:
-        """The agent's graph, in the version the chat's last run began with: what waits there is found with it only."""
-        return self.compile(agent, team=await self._team_of(thread_id))
+        """The agent's graph, in the version the chat's last run began with: what waits there is found with it only.
+        Without `agent`, the one that was asked."""
+        team = await self._team_of(thread_id)
+        return self.compile(agent or await self.runs.entry(thread_id), team=team)
 
     async def _team_of(self, thread_id: str) -> Builder:
         """The agents the chat's last run works with, ready to be made."""
@@ -170,13 +179,15 @@ class Asking:
 
     async def ask(self, question: str, *, agent: str | None = None, user: str | Principal | None = None,
                   thread_id: str | None = None, context: RunContext | None = None,
-                  files: Sequence[str | Path] = (), incognito: bool = False) -> Reply:
+                  files: Sequence[str | Path] = (), incognito: bool = False, depth: str | None = None) -> Reply:
         """Ask a question and wait for the checked answer (or the question the run is waiting on). `files` are
-        attached to the chat first. `incognito`: nothing remembered is read, and nothing of the chat is remembered."""
+        attached to the chat first. `incognito`: nothing remembered is read, and nothing of the chat is remembered.
+        `depth`: a step of the project's `depth:`."""
         if files and not self.reads_files(agent):
             raise ConfigError(f"{agent or self._default_agent()} can't read attached files",
                               fix="give it, or a member of its team, the tool read_attachment")
         ctx = context or self.context(user, thread_id=thread_id, incognito=incognito)
+        ctx.services |= {DEPTH: depth} if depth is not None else {}
         config = self._config(ctx)
         for path in files:
             await self.attachments.add(ctx.thread_id or "", Path(path).name, await asyncio.to_thread(
@@ -263,13 +274,19 @@ class Asking:
             if self._live.get(thread) is ctx:
                 del self._live[thread]
 
-    def steer(self, thread_id: str, text: str, call_id: str | None = None) -> bool:
+    def steer(self, thread_id: str, text: str, call_id: str | None = None, *, by_agent: bool = False) -> bool:
         """Send a message to a running question (its top agent, or one running member call). False when nothing runs
-        there, or the run is ending and nobody would read it."""
+        there, or the run is ending and nobody would read it. `by_agent`: an agent passes it on, so that no standing
+        yes counts for what the run does from then on."""
         ctx = self._live.get(thread_id)
         if ctx is None or not self.features.steering:
             return False
-        return send_steer(ctx, text, call_id) is not None
+        return send_steer(ctx, text, call_id, by_agent=by_agent) is not None
+
+    def stop_call(self, thread_id: str, call_id: str) -> bool:
+        """Stop one member's work in a running question; the rest goes on. False when it isn't at work there."""
+        ctx = self._live.get(thread_id)
+        return ctx is not None and stop_call(ctx, call_id)
 
     def answer_now(self, thread_id: str) -> bool:
         """Have a running question stop its work and answer with what it holds. False when nothing runs there."""

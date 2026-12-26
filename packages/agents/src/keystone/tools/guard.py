@@ -63,7 +63,7 @@ class ToolGuard(AgentMiddleware):
         meant = isinstance(exc, ToolException)  # the tool says what is wrong; it did not break
         said = (str(exc) if meant else "; ".join(map(described, root_errors(exc))))[:MOST_SAID]
         if meant:
-            log.info("tool %s refused a call: %s", tool.name, said)
+            log.info("tool %s refused a call", tool.name)  # its words may hold what it found
         else:
             log.warning("tool %s failed", tool.name, exc_info=exc)
         current(request.runtime).emit("tool.failed", tool=tool.name, error=said)
@@ -81,6 +81,7 @@ class ToolGuard(AgentMiddleware):
         tool = request.tool
         if tool is None:
             return await handler(request)
+        current(request.runtime).emit("tool.called", tool=tool.name, id=request.tool_call["id"])
         text = _unknown(request, tool)
         attempt = 0
         while text is None:

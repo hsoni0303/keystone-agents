@@ -5,6 +5,7 @@ from keystone.core.standing.record import (
     Figure,
     Moved,
     News,
+    NotWanted,
     Outcome,
     Pause,
     StandingAgent,
@@ -17,5 +18,6 @@ from keystone.core.standing.record import (
 from keystone.core.standing.schedule import Schedule, zone
 from keystone.core.weekdays import WEEKDAYS, Weekday
 
-__all__ = ["WEEKDAYS", "Cause", "Figure", "Moved", "News", "Outcome", "Pause", "Schedule", "StandingAgent",
-           "StandingError", "StandingRun", "StandingStateError", "State", "TooManyError", "Weekday", "zone"]
+__all__ = ["WEEKDAYS", "Cause", "Figure", "Moved", "News", "NotWanted", "Outcome", "Pause", "Schedule",
+           "StandingAgent", "StandingError", "StandingRun", "StandingStateError", "State", "TooManyError",
+           "Weekday", "zone"]

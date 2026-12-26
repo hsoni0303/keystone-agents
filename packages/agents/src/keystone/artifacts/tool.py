@@ -115,6 +115,6 @@ def make_artifact_tool(artifacts: Artifacts) -> BaseTool:
                                             "does not show is not in the file: do not say it is." if inside else ""))
 
     about = "\n".join(f"- {name}: {kind.about}" for name, kind in artifacts.kinds.items())
-    return own_tool(make_artifact, schema=args, holds=True, description=(
+    return own_tool(make_artifact, schema=args, holds=True, long={"kind": ["slides", "workbook"]}, description=(
         "Make a file for the person from held results. Get the data first. Make one only when the person "
         f"asks for a file, or a kind of file, or for something to send or print. Kinds:\n{about}"))

@@ -7,6 +7,7 @@ import asyncio
 import secrets
 import time
 import uuid
+from functools import partial
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
@@ -16,14 +17,16 @@ from keystone.core.errors import KeystoneError
 from keystone.core.hashing import new_id, secret_hash
 from keystone.core.principal import Principal, kept_person
 from keystone.core.strict import Strict
+from keystone.models import reply
 from keystone.server.calls.work import ChatWork
 from keystone.server.config import one_of, served_agents
+from keystone.server.errors import Refused
 from keystone.server.reaching import Reach
 from keystone.server.run import log
 from keystone.server.starting import Starts
 from keystone.storage import CallsHere, CallStore, LastingCalls, StorageError
 from keystone.storage.shared import StoreInUse
-from keystone.voice import Call, CallsConfig, Line, Ready, SpeechError, Voice
+from keystone.voice import Call, CallsConfig, Judged, Line, Ready, SpeechError, Voice
 
 if TYPE_CHECKING:
     from keystone.agents import Keystone
@@ -63,13 +66,19 @@ class Calls:
     def config(self) -> CallsConfig:
         return self.voice.config.calls or CallsConfig()
 
+    def may_call(self, agent: str) -> bool:
+        return self.voice.can_call and (self.config.agents is None or agent in self.config.agents)
+
     async def ticket(self, person: Principal, asked: Asked) -> tuple[str, Asked]:
         """A ticket for this call, and the call with nothing left open. It is shown once: only its hash is kept."""
         languages = self.voice.config.languages
         if asked.language and languages and asked.language not in languages:
             raise SpeechError(f"'{asked.language}' is not spoken here", fix=f"one of {', '.join(languages)}")
         self.voice.voice(asked.voice, asked.language or "")
-        agent = one_of(served_agents(self.keystone, self.app.state.config), asked.agent)
+        first = self.config.agents[0] if self.config.agents else None
+        agent = one_of(served_agents(self.keystone, self.app.state.config), asked.agent or first)
+        if self.config.agents is not None and agent not in self.config.agents:
+            raise Refused(403, "call.not_this_agent", f"{agent} can't be called: write to it")
         if asked.thread_id:
             await self.starts.chats.refuse_deleted(person, asked.thread_id)
         thread_id = asked.thread_id or f"call-{new_id()}"
@@ -105,11 +114,18 @@ class Calls:
             except StorageError as exc:
                 log.warning("the end of a call could not be kept: %s", exc)
 
+    async def _asked(self, person: str, task: str, said: str, form: type[Judged]) -> Judged:
+        """A quick question to the model of `voice.calls.model`, in the person's turn."""
+        calls = self.voice.config.calls or CallsConfig()
+        return await reply(self.keystone.models, calls.model, task, said, form, person=person, effort="low",
+                           priority="talking")
+
     async def _talk(self, id: str, person: Principal, asked: Asked, line: Line) -> str:
         work = ChatWork(self.app, self.starts, self.reach, person, agent=str(asked.agent),
-                        thread_id=str(asked.thread_id), incognito=asked.incognito)
-        call = Call(self.voice, line, work, person=person.hashed_id(), language=asked.language, by=asked.voice,
-                    ready=self.ready)
+                        thread_id=str(asked.thread_id), incognito=asked.incognito,
+                        in_parts=self.voice.config.answers.in_parts)
+        ask = partial(self._asked, person.hashed_id())
+        call = Call(self.voice, line, work, ask=ask, language=asked.language, by=asked.voice, ready=self.ready)
         began = time.monotonic()
         log.info("a call of %s began", person.hashed_id())
         await line.show("ready", thread_id=asked.thread_id, agent=asked.agent, language=call.language,

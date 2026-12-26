@@ -141,7 +141,8 @@ def _only_reads(name: str, metadata: dict[str, Any], config: McpServerConfig) ->
 def _lists(view: View, facts: ToolFacts) -> dict[str, ListInfo]:
     """The answer's lists and whether they are whole, as the server measured them."""
     lists = {k: ListInfo(returned=int(v.get("returned", 0)), total=v.get("total"),
-                         truncated=bool(v.get("truncated"))) for k, v in (view.get("lists") or {}).items()}
+                         truncated=bool(v.get("truncated")), first=v.get("first"))
+             for k, v in (view.get("lists") or {}).items()}
     return {k: ListInfo(returned=v.returned, total=v.returned) for k, v in lists.items()} if facts.whole else lists
 
 
@@ -202,7 +203,7 @@ def keystone_tool(inner: BaseTool, binding: McpBinding, config: McpServerConfig,
     server = binding.server
     metadata = dict(inner.metadata or {})
     facts: ToolFacts = facts_from(metadata.get("_meta")) if config.trusted else ToolFacts()
-    outside = not config.trusted
+    outside = not config.trusted or facts.outside
     name = inner.name
     reads = _only_reads(name, metadata, config)
     described = config.trusted and has_facts(metadata.get("_meta"))
@@ -240,7 +241,8 @@ def keystone_tool(inner: BaseTool, binding: McpBinding, config: McpServerConfig,
             return refused(f"{name} answered with nothing that can be read as text or data.")
         kept_at = view.get(KEPT_AT)
         result = hold(ctx, view.get("data"), kind="tool", source=name, args=args, units=facts.units,
-                      meanings=facts.meanings, lists=_lists(view, facts), outside=outside,
+                      meanings=facts.meanings, lists=_lists(view, facts), outside=outside, as_of=facts.as_of,
+                      origin=facts.origin,
                       caveats=[] if outside else list(view.get("notes") or []),
                       fresh_at=datetime.fromisoformat(kept_at) if kept_at else None)
         ctx.emit("results.held", result_id=result.id, kind=result.kind, source=name, server=server)

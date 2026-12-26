@@ -15,7 +15,7 @@ from keystone.core.clock import today
 from keystone.core.display import figure
 from keystone.core.errors import KeystoneError
 from keystone.core.pack import calendar_of
-from keystone.core.question import NO_SAID, YES_SAID, agreed
+from keystone.core.question import NO_SAID, YES_SAID, agreed, without_yes
 from keystone.core.references import BRACED
 from keystone.core.render import render
 from keystone.core.run import UNATTENDED, RunContext, current
@@ -98,7 +98,8 @@ def _add(todos: Todos) -> BaseTool:
 
     return own_tool(add_todo, description=(
         "Write something down on the person's to-do list: when they ask for it, or when your answer leaves "
-        "something that they have to do themselves. Not for what you can do now, and never more than it takes."))
+        "something that they have to do themselves. Not for what you can do now, and never more than it takes."),
+        lasting=True)
 
 
 def _list(todos: Todos) -> BaseTool:
@@ -140,7 +141,7 @@ def _report(todos: Todos) -> BaseTool:
 
     return own_tool(report_todo, description=(
         "Say on the person's to-do list how your own work on an item went. It stays open: when the person says that "
-        f"something is done or off, use `{CHANGE_TODO}`."))
+        f"something is done or off, use `{CHANGE_TODO}`."), lasting=True)
 
 
 def _change(todos: Todos) -> BaseTool:
@@ -160,7 +161,7 @@ def _change(todos: Todos) -> BaseTool:
             question, yes = ASKED[state]
             agrees, said = agreed(ctx, ctx.display.say(question, todo.title), yes, NO_SAID, themselves=True)
             if not agrees:
-                return f"The person answered: {said}. “{todo.title}” stays {todo.state}."
+                return f"“{todo.title}” stays {todo.state}. {without_yes(said, NO_SAID)}"
             await todos.edit(ctx.principal, id, TodoEdit(state=state))
         except KeystoneError as exc:
             return f"Not changed: {exc.advice}"

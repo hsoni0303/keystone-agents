@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from itertools import zip_longest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -14,7 +15,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field
 
-from keystone.core.addresses import on_site
+from keystone.core.addresses import host_of, on_site
 from keystone.core.errors import KeystoneError, require_extra
 from keystone.core.http import client, read_within
 from keystone.documents.config import PictureConfig, ReadLimits
@@ -22,9 +23,10 @@ from keystone.documents.model import DocumentError, Passage, Table
 from keystone.documents.passages import passages
 from keystone.documents.pictures import look_at_pages
 from keystone.documents.showing import placed
-from keystone.documents.tabular import as_rows
+from keystone.documents.tabular import MAX_COLUMNS, as_rows, is_figure
 from keystone.documents.worker import read_file
 from keystone.tools.config import FetchConfig
+from keystone.tools.robots import Robots
 
 HTML = ("text/html", "application/xhtml+xml")
 PDF = ("application/pdf", "application/x-pdf")
@@ -33,6 +35,7 @@ UNNAMED = ("application/octet-stream", "binary/octet-stream")
 MAX_TABLES, MAX_ROWS = 20, 500
 """Read from one page: its tables, and the rows of each."""
 MAX_REDIRECTS = 5
+MAX_ROBOTS = 500_000
 PDFS_AT_ONCE = 2
 """Each is read by a process of its own."""
 
@@ -71,6 +74,7 @@ class PageReader:
         self.transport = transport
         self.limits = limits or ReadLimits()
         """What reading one PDF may cost."""
+        self._robots = Robots(self.config.user_agent, self._robots_of) if self.config.robots else None
         self._reading: asyncio.Semaphore | None = None
 
     async def read(self, url: str, *, tables: bool = False) -> Page:
@@ -86,6 +90,10 @@ class PageReader:
             raise PageError(f"{url} has no {'tables' if tables else 'readable text'}",
                             fix="the page may need a browser to show its content: try another source")
         return page
+
+    async def answers(self, url: str) -> None:
+        """Whether the page is there: a `PageError` says why not."""
+        await self._get(url)
 
     async def _pdf(self, url: str, final: str, body: bytes, tables: bool) -> Page:
         self._reading = self._reading or asyncio.Semaphore(PDFS_AT_ONCE)
@@ -109,17 +117,32 @@ class PageReader:
 
     async def _not_blocked(self, request: httpx.Request) -> None:
         """Runs before every request, those a redirect makes included."""
-        if on_site(str(request.url), self.config.blocked_sites):
-            raise PageError(f"{request.url.host} is a site that may not be read here")
+        await self.may_read(str(request.url))
+
+    async def may_read(self, url: str) -> None:
+        if on_site(url, self.config.blocked_sites):
+            raise PageError(f"{host_of(url)} is a site that may not be read here")
+        if self._robots is not None and not on_site(url, self.config.agreed_sites) \
+                and not await self._robots.allow(url):
+            raise PageError(f"{host_of(url)} does not let this page be read by programs (robots.txt)",
+                            fix="don't try it another way: use another source, or give the person the address")
+
+    async def _robots_of(self, url: str) -> tuple[int, str] | None:
+        try:
+            async with self._client([]) as http, http.stream("GET", url) as response:
+                return response.status_code, (await read_within(response, MAX_ROBOTS) or b"").decode("utf-8", "replace")
+        except (httpx.HTTPError, httpx.InvalidURL, KeystoneError):
+            return None
+
+    def _client(self, before: list[Any]) -> httpx.AsyncClient:
+        return client(timeout=self.config.timeout, guard=True, allow_networks=self.config.allow_networks,
+                      transport=self.transport, max_redirects=MAX_REDIRECTS, event_hooks={"request": before},
+                      headers={"User-Agent": self.config.user_agent,
+                               "Accept": "text/html, application/pdf;q=0.9, text/plain;q=0.8"})
 
     async def _get(self, url: str) -> tuple[str, str, bytes, str | None]:
         try:
-            async with asyncio.timeout(self.config.timeout), client(
-                    timeout=self.config.timeout, guard=True, allow_networks=self.config.allow_networks,
-                    transport=self.transport, max_redirects=MAX_REDIRECTS,
-                    event_hooks={"request": [self._not_blocked]},
-                    headers={"User-Agent": "keystone-agents", "Accept": "text/html, application/pdf;q=0.9, "
-                                                                      "text/plain;q=0.8"}) as http, \
+            async with asyncio.timeout(self.config.timeout), self._client([self._not_blocked]) as http, \
                     http.stream("GET", url) as response:
                 if response.status_code >= 400:
                     raise PageError(f"{url} answered {response.status_code}")
@@ -150,21 +173,60 @@ def _html(body: bytes, encoding: str | None) -> Any:
         raise PageError("the page's markup can't be read") from exc
 
 
+def _title(tree: Any) -> str | None:
+    """The page's own title or none: one guessed from its text may be a motto."""
+    said = tree.xpath("//meta[@property='og:title']/@content") + [_words(t) for t in tree.xpath("//head//title")]
+    return next((one for text in said if (one := " ".join(text.split()))), None)
+
+
 def page_text(body: bytes, url: str, encoding: str | None = None) -> Page:
     """The page's main text without menus, adverts and comments; links keep their targets."""
     trafilatura = require_extra("trafilatura", "web")
     tree = _html(body, encoding)
+    title = _title(tree)
     for mark in tree.xpath("//sup[.//a[starts-with(@href, '#')]] | //*[contains(@class, 'editsection')]"):
         mark.drop_tree()  # footnote numbers and edit links
     found = trafilatura.bare_extraction(tree, url=url, with_metadata=True, include_comments=False,
                                         include_links=True, include_tables=True)
     if found is None:
-        return Page(url=url)
-    return Page(url=url, title=found.title, published=found.date, passages=[*passages(found.text or "")])
+        return Page(url=url, title=title)
+    return Page(url=url, title=title, published=found.date, passages=[*passages(found.text or "")])
 
 
 def _words(node: Any) -> str:
     return " ".join(" ".join(node.itertext()).split())
+
+
+def _laid_out(node: Any) -> list[tuple[list[tuple[Any, str]], bool]]:
+    """The lines of a table, every place with the cell that covers it, and whether a line is all headings."""
+    rows = list(node.iter("tr"))
+    places: list[dict[int, tuple[Any, str]]] = [{} for _ in rows]
+    for r, row in enumerate(rows):
+        c = 0
+        for cell in row.iter("td", "th"):
+            while c in places[r]:  # a cell further up reaches down to here
+                c += 1
+            there, down = (cell, _words(cell)), _span(cell, "rowspan") or len(rows)
+            wide = min(_span(cell, "colspan") or 1, MAX_COLUMNS)
+            for below in places[r:r + down]:
+                below |= {at: there for at in range(c, c + wide) if at not in below}
+            c += wide
+    return [([line.get(c, (None, "")) for c in range(max(line, default=-1) + 1)], row.find("td") is None)
+            for line, row in zip(places, rows, strict=True)]
+
+
+def _once(line: list[tuple[Any, str]], seen: set[Any]) -> list[str]:
+    """A name stands in every place its cell covers, a figure only in the first, or it would be counted twice."""
+    said = []
+    for cell, text in line:
+        said.append("" if cell in seen and is_figure(text) else text)
+        seen.add(cell)
+    return said
+
+
+def _span(cell: Any, name: str) -> int:
+    said = str(cell.get(name) or "1").strip()
+    return int(said) if said.isdecimal() else 1
 
 
 def page_tables(body: bytes, url: str, encoding: str | None = None) -> Page:
@@ -175,16 +237,19 @@ def page_tables(body: bytes, url: str, encoding: str | None = None) -> Page:
     for node in tree.iter("table"):
         if node.find(".//table") is not None or len(found) == MAX_TABLES:
             continue
-        lines = [([_words(c) for c in row.iter("td", "th")], row.find("td") is None) for row in node.iter("tr")]
-        lines = [(cells, head) for cells, head in lines if any(cells)]
-        if len(lines) < 2 or max(len(cells) for cells, _ in lines) < 2:
+        lines = [(line, head) for line, head in _laid_out(node) if any(text for _, text in line)]
+        if len(lines) < 2 or max(len({cell for cell, _ in line}) for line, _ in lines) < 2:
             continue
-        header, data = lines[0][0], [cells for cells, head in lines[1:] if not head]
+        first = next((i for i, (line, _) in enumerate(lines) if len({cell for cell, _ in line}) > 1), 0)
+        end = next((i for i, (_, head) in enumerate(lines[first + 1:], first + 1) if not head), len(lines))
+        header = [" ".join(dict.fromkeys(filter(None, names))) for names in zip_longest(
+            *([text for _, text in line] for line, _ in lines[first:end]))]
+        seen: set[Any] = set()
+        data = [_once(line, seen) for line, head in lines[end:] if not head]
         if not data:
             continue
         rows, units = as_rows(header, data, MAX_ROWS)
         caption = node.find("caption")
         found.append(Table(title=_words(caption) if caption is not None else None, rows=rows, units=units,
                                total=len(data)))
-    title = tree.find(".//title")
-    return Page(url=url, title=_words(title) if title is not None else None, tables=found)
+    return Page(url=url, title=_title(tree), tables=found)

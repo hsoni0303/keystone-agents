@@ -12,6 +12,7 @@ from contextvars import Context
 from dataclasses import dataclass
 from typing import Any
 
+from keystone.core.depth import NORMAL
 from keystone.core.errors import KeystoneError
 from keystone.core.principal import owner_of
 from keystone.storage.database import Storage, counted
@@ -61,6 +62,8 @@ kept AS (INSERT INTO keystone_run_event (thread, run_id, n, event)
     AS came (thread, run_id, n, event) JOIN mine USING (thread, run_id) ON CONFLICT DO NOTHING)
 SELECT thread, run_id FROM mine"""
 """Keep events of runs that are still this server's, once each, however often they come; which runs those are."""
+USUAL_OF, USUAL_FROM = 30, 5
+"""Of how many runs the usual time is taken, and from how many on there is one."""
 GATHER_SECONDS = 0.02
 """Between two writings: what all runs say meanwhile is written down together."""
 
@@ -151,6 +154,11 @@ class RunRecords(WorkedOn):
     async def end(self, thread: str, run_id: str, outcome: str) -> None:
         await self.storage.do(END, (outcome, thread, run_id, self.server))
 
+    async def given_up(self, thread: str) -> None:
+        """What the thread's run waited for is not answered any more."""
+        await self.storage.do("UPDATE keystone_run SET outcome = 'cancelled' WHERE thread = %s AND outcome = 'waiting'",
+                              (thread,))
+
     async def find(self, thread: str, run_id: str) -> RunRecord | None:
         return await self._one("thread = %s AND run_id = %s", (thread, run_id))
 
@@ -165,6 +173,16 @@ class RunRecords(WorkedOn):
             "ORDER BY thread, started_at DESC", (list(threads),))
         return {row["thread"]: RunRecord(**row) for row in rows}
 
+    async def usual(self, agent: str, depth: str | None) -> float | None:
+        """How many seconds this agent's questions of that depth mostly take: the middle one of the last that were
+        answered. None while there are too few."""
+        row = await self.storage.row(
+            "SELECT count(*) AS n, percentile_cont(0.5) WITHIN GROUP (ORDER BY took) AS middle FROM ("
+            "SELECT extract(epoch FROM ended_at - started_at) AS took FROM keystone_run WHERE agent = %s "
+            "AND outcome = 'finished' AND coalesce(request->'forwardedProps'->>'depth', %s) = %s "
+            "ORDER BY ended_at DESC LIMIT %s) AS lately", (agent, NORMAL, depth or NORMAL, USUAL_OF))
+        return float(row["middle"]) if row is not None and row["n"] >= USUAL_FROM else None
+
     async def events(self, thread: str, run_id: str, after: int = 0) -> list[dict[str, Any]]:
         """The run's events from number `after` on, in order."""
         return [row["event"] for row in await self.storage.rows(
@@ -175,6 +193,12 @@ class RunRecords(WorkedOn):
         """This server still works on its runs; which those are."""
         return {(row["thread"], row["run_id"]) for row in await self.storage.rows(
             f"UPDATE keystone_run SET beat_at = now() WHERE {IN_TURN} RETURNING thread, run_id", (self.server,))}
+
+    async def claim(self, thread: str, run_id: str) -> bool:
+        """This server works on the run now; False when it is another's, or over."""
+        return await self.storage.row(
+            "UPDATE keystone_run SET beat_at = now() WHERE thread = %s AND run_id = %s AND server = %s "
+            "AND outcome IS NULL RETURNING run_id", (thread, run_id, self.server)) is not None
 
     async def tidy(self, keep_seconds: float) -> None:
         """Drop the events of runs that ended longer ago. That the run was, and how it ended, stays."""

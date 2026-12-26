@@ -115,6 +115,11 @@ def _kind_routes(app: FastAPI, config: ServerConfig) -> None:
         await memory.drop(person, kind, id)
         return {"deleted": True}
 
+    @app.post("/memory/{kind}/{id}/undo")
+    async def take_back(kind: str, id: str, person: Owner, memory: Kept) -> dict[str, Item | None]:
+        """Undo what was just kept (`memory.saved`): the words it took the place of are back, or it is gone."""
+        return {"item": await memory.take_back(person, kind, id)}
+
     @app.post("/memory/{kind}/changes")
     async def propose(kind: str, body: Said, person: Owner, memory: Kept) -> Change:
         """What the person's own words would change; nothing does until it is applied."""

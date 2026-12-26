@@ -1,0 +1,55 @@
+# The dock of `computer.desktop`: the browser, the files and a terminal, beside the windows that are open.
+panel_items = PPPT
+panel_size = 100% 32
+panel_position = bottom center horizontal
+strut_policy = follow_size
+panel_padding = 6 4 6
+panel_background_id = 1
+font_shadow = 0
+
+# 1: the dock; 2: a button; 3: the window in front
+rounded = 0
+border_width = 0
+background_color = #1f2430 100
+rounded = 4
+border_width = 0
+background_color = #343b4c 100
+background_color_hover = #4a5470 100
+rounded = 4
+border_width = 0
+background_color = #4a5470 100
+
+button = new
+button_text = Browser
+button_lclick_command = /opt/keystone/venv/bin/python -I "$KEYSTONE_HAND" browser
+button_font = Noto Sans 10
+button_font_color = #ffffff 100
+button_padding = 10 2
+button_background_id = 2
+button = new
+button_text = Files
+button_lclick_command = pcmanfm "${KEYSTONE_WORK:-/home/work/keystone}"
+button_font = Noto Sans 10
+button_font_color = #ffffff 100
+button_padding = 10 2
+button_background_id = 2
+button = new
+button_text = Terminal
+button_lclick_command = xterm -title Terminal -fa "Noto Sans Mono" -fs 11 -geometry 100x28 -e /opt/keystone/venv/bin/python -I "$KEYSTONE_HAND" terminal
+button_font = Noto Sans 10
+button_font_color = #ffffff 100
+button_padding = 10 2
+button_background_id = 2
+
+taskbar_mode = single_desktop
+taskbar_padding = 6 0 4
+task_text = 1
+task_icon = 0
+task_maximum_size = 220 28
+task_padding = 8 2
+task_font = Noto Sans 9
+task_font_color = #d8dee9 100
+task_background_id = 2
+task_active_background_id = 3
+task_tooltip = 0
+mouse_left = toggle_iconify

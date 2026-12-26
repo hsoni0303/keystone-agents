@@ -22,7 +22,8 @@ class SendLimits(Strict):
     sends_per_hour: int = Field(default=30, ge=1, description="mails and invitations a person may send in an hour")
     recipients_most: int = Field(default=20, ge=1, description="people one draft may go to")
     files_mb: float = Field(default=3, gt=0, description=(
-        "megabytes the files of one mail may have together; Gmail and Microsoft 365 take little more this way"))
+        "megabytes the files of one mail may have together; Microsoft 365 takes about 2 this way, whatever is set "
+        "here"))
     allowed_domains: list[str] = Field(default_factory=list, description=(
         "domains that may be written to; none: all of them"))
     draft_hours: int = Field(default=72, ge=1, description=(

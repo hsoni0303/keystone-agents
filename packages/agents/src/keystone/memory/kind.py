@@ -16,6 +16,7 @@ from keystone.core.errors import KeystoneError, NotFoundError
 from keystone.core.pack import Term
 from keystone.core.principal import Principal
 from keystone.core.run import RunContext
+from keystone.memory.figures import line_figure
 from keystone.memory.shelf import Shelf, Value
 
 if TYPE_CHECKING:
@@ -56,8 +57,14 @@ class Item(BaseModel):
     changed_at: str | None = None
     chat: str | None = None
     """The chat it came from."""
+    before: str | None = None
+    """What it took the place of just now."""
     source: str = "person"
-    """Who put it there: the `person`, or `learned` from their questions."""
+    """Who put it there: the `person`, `learned` from their questions, or an `agent` for its own work."""
+    agent: str | None = None
+    """The one agent that reads it."""
+    until: str | None = None
+    """The last day it holds."""
     editable: list[str] = Field(default_factory=list)
 
 
@@ -90,6 +97,10 @@ class MemoryKind:
     """The person can say in their own words what should change (`propose`)."""
     tidies: bool = False
     """It can say how it would get shorter (`tidy`)."""
+    apart: bool = False
+    """Where a place (a binder) has its own, that is all there is: what counts everywhere is not told there."""
+    alone: bool = False
+    """Its tools work with nobody there too."""
     parts: Mapping[str, str] = {}
     """The parts its items are in (`Item.part`), each with its name as people read it."""
     memory: Memory
@@ -106,6 +117,10 @@ class MemoryKind:
     def say(self, loaded: Any, question: str) -> str | None:
         """What stands after the person's question."""
         return None
+
+    def say_in(self, ctx: RunContext, loaded: Any, question: str) -> str | None:
+        """The same, for a kind that must know which agent asks, or when."""
+        return self.say(loaded, question)
 
     def terms(self, loaded: Any) -> list[Term]:
         """Words the person gave a meaning: `define` and `find_measure` read them first."""
@@ -140,6 +155,39 @@ class MemoryKind:
     async def drop(self, shelf: Shelf, id: str) -> None:
         await self.one(shelf, id)
         await shelf.drop(id)
+
+    async def take_back(self, shelf: Shelf, id: str) -> Item | None:
+        """Undo the last save of it: what it took the place of is back as it was, and it is gone. None when it was
+        new."""
+        old = (await self.one(shelf, id)).get("replaced")
+        await self.drop(shelf, id)
+        if not old:
+            return None
+        await shelf.put(old["id"], old["value"])
+        return next((i for i in await self.items(shelf) if i.id == old["id"]), None)
+
+    @staticmethod
+    def replaced(id: str, old: Value) -> Value:
+        """What `take_back` needs, kept with what takes its place."""
+        return {"id": id, "value": {k: v for k, v in old.items() if k not in ("id", "replaced")}}
+
+    @staticmethod
+    def before(value: Value, words: str = "text") -> str | None:
+        """The words that this one took the place of."""
+        old = value.get("replaced")
+        return str(old["value"][words]) if old else None
+
+    def line(self, text: str, longest: int) -> str:
+        """A line as it is kept; refused with the reason when it can't be."""
+        text = " ".join(text.split())
+        if not any(c.isalnum() for c in text):
+            raise MemoryRefused("there is nothing to remember")
+        if len(text) > longest:
+            raise MemoryRefused(f"a line has {longest} characters at most", fix="say it shorter")
+        if figure := line_figure(text, self.memory.is_measure):
+            raise MemoryRefused(f"'{figure}' is a figure, and figures are read anew each time")
+        self.memory.allows(text)
+        return text
 
     @staticmethod
     async def one(shelf: Shelf, id: str) -> Value:

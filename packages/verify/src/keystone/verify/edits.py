@@ -25,7 +25,11 @@ def place_of(path: str) -> Place | None:
     return tuple(int(i) if i else name for i, name in _STEP.findall(path)) if _PLACE.fullmatch(path) else None
 
 
-def _holder(draft: Any, place: Place) -> Any:
+def _written(place: Place) -> str:
+    return "".join(f"[{step}]" if isinstance(step, int) else f".{step}" for step in place).lstrip(".")
+
+
+def holder_of(draft: Any, place: Place) -> Any:
     """The list or object a place is in; None when the draft has no such thing."""
     node = draft
     for step in place[:-1]:
@@ -39,7 +43,7 @@ def _holder(draft: Any, place: Place) -> Any:
 
 def _there(draft: Any, place: Place) -> Any:
     """What the draft has at a place; None when there is nothing."""
-    holder = _holder(draft, place)
+    holder = holder_of(draft, place)
     try:
         return None if holder is None else holder[place[-1]]
     except (KeyError, IndexError, TypeError):
@@ -50,7 +54,7 @@ def _no_place(draft: dict[str, Any], path: str, place: Place, new: int, fields: 
     """Why nothing can be put at a place, or None. `new`: how many items the changes add to the list it is in."""
     if place[0] not in fields and place[0] not in draft:
         return f"`{place[0]}` is no field (the fields: {', '.join(fields)})"
-    holder, last = _holder(draft, place), place[-1]
+    holder, last = holder_of(draft, place), place[-1]
     if isinstance(holder, list) and isinstance(last, int):
         if last < len(holder) + new:
             return None
@@ -89,12 +93,13 @@ def shorter(draft: dict[str, Any], changes: Mapping[str, Any]) -> list[str]:
 def changed(draft: dict[str, Any], changes: Mapping[str, Any], fields: Collection[str]
             ) -> tuple[dict[str, Any], list[str]]:
     """The draft with each change made: a place and its new value (or `_rewritten`). A list's next place adds
-    an item, and None removes what is at a place. With anything wrong, all of it is said and nothing is changed."""
+    an item, and None removes what is at a place or in a list. With anything wrong, all of it is said and nothing is
+    changed."""
     problems: list[str] = []
     sets: list[tuple[Place, Any]] = []
     drops: list[Place] = []
     new = Counter(p[:-1] for path, value in changes.items() if value is not None and (p := place_of(path))
-                  and isinstance(held := _holder(draft, p), list) and isinstance(p[-1], int) and p[-1] >= len(held))
+                  and isinstance(held := holder_of(draft, p), list) and isinstance(p[-1], int) and p[-1] >= len(held))
     for path, value in changes.items():
         place = place_of(path)
         if place is None:
@@ -106,23 +111,32 @@ def changed(draft: dict[str, Any], changes: Mapping[str, Any], fields: Collectio
         else:
             put, wrong = _rewritten(_there(draft, place), value)
             problems += [f"`{path}`: {why}" for why in wrong]
-            sets.append((place, put))
+            sets.append((place, [v for v in put if v is not None] if isinstance(put, list) else put))
     if problems:
         return draft, problems
+    anew = {place for place, _ in sets}
+    under = [place for place, _ in sets if any(place[:n] in anew for n in range(1, len(place)))]
+    if under:
+        return draft, [f"`{_written(place)}` is in a part you also send anew: send one of the two" for place in under]
+    drops = [place for place in drops if not any(place[:n] in anew for n in range(1, len(place)))]
+    return _made(draft, sets, drops), []
+
+
+def _made(draft: dict[str, Any], sets: list[tuple[Place, Any]], drops: list[Place]) -> dict[str, Any]:
     out = copy.deepcopy(draft)
     for place, value in sorted(sets, key=lambda s: [str(p).zfill(6) for p in s[0]]):
-        holder = _holder(out, place)
+        holder = holder_of(out, place)
         if isinstance(holder, list) and place[-1] == len(holder):
             holder.append(value)
         else:
             holder[place[-1]] = value
     for place in sorted(drops, key=lambda d: [str(p).zfill(6) for p in d], reverse=True):
-        holder, last = _holder(out, place), place[-1]
+        holder, last = holder_of(out, place), place[-1]
         if isinstance(holder, dict):
             holder.pop(last, None)
         elif isinstance(last, int):
             del holder[last]
-    return out, []
+    return out
 
 
 def shown(draft: dict[str, Any], paths: Collection[str]) -> str:

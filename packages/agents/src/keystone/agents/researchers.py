@@ -46,9 +46,11 @@ class Researcher:
     leave_out: Sequence[str]
     ledger: Ledger
 
-    async def find(self, due: Sequence[Due]) -> Found:
-        found, team = Found(), PhaseTeam(self.team, self._own())
-        for one, kept in zip(due, await asyncio.gather(*(self._one(one, team) for one in due)), strict=True):
+    async def find(self, due: Sequence[Due], found: Found) -> None:
+        team = PhaseTeam(self.team, self._own())
+
+        async def look(one: Due) -> None:
+            kept = await self._one(one, team)
             made = [e for says in kept.get("findings") or [] if (e := evidence_of(one.question, says, self.ctx))]
             found.evidence += made
             found.doubted += kept.get("doubted", 0)
@@ -58,7 +60,8 @@ class Researcher:
                 why = "" if kept.get("doubted") else "; ".join(kept.get("flags") or [])
                 missing = [NO_SOURCE + (f" ({why})" if why else "")]
             found.missing += [(one.question, said) for said in missing]
-        return found
+
+        await asyncio.gather(*map(look, due))
 
     def _own(self) -> AgentSpec:
         """The member as it works here: it says what it didn't find, and its findings are compared with their

@@ -28,6 +28,7 @@ MOST_GROUPS_OF_POINTS = 3
 OTHER = phrase("Other")
 SMALLER_ONES, SOME_SHOWN = phrase("Other: {} smaller ones together."), phrase("{some} of {all} shown.")
 INCOMPLETE, SPLIT_BY = phrase("{} without both figures left out."), phrase("{figure} by {group}")
+_WITHOUT = re.compile(r"\b(?:without|except|excluding|besides|other than)\b", re.IGNORECASE)
 _PERIOD = re.compile(r"^(\d{4})-(\d{2})$")
 
 
@@ -81,6 +82,8 @@ class Chart:
     """Where each label stands on a line of time or numbers; None: evenly."""
     across_unit: str | None = None
     across_name: str = ""
+    signed: bool = False
+    """Gains and losses: each bar with its sign, in the colour of either."""
     remarks: list[str] = field(default_factory=list)
     """What code left out or folded, shown below the chart."""
 
@@ -123,6 +126,8 @@ def plan(spec: ChartSpec, material: Material) -> Chart:
             raise ArtifactError("columns in different units have no axis in common", fix="make a chart for each")
         _series(chart, grid, label, values, _column(grid, keys[spec.by]) if spec.by else None, spec, material)
         _fits(chart, label)
+        _named_and_drawn(chart, spec, material)
+        chart.signed = spec.form in ("bars", "columns") and len(chart.series) == 1 and values[0].signed
     if not grid.complete:
         chart.remarks.append(material.say(DRAWN_FROM, some=len(grid.rows), all=grid.total))
     elif spec.top and len(grid.rows) < grid.total:
@@ -189,7 +194,11 @@ def _series(chart: Chart, grid: Grid, label: Column, values: list[Column], by: C
             cells[name, place] = float(row[column.key]) if is_number(row[column.key]) else None
     keep = list(range(len(raw)))
     shown = _in_time(chart, raw, shown, label, material.display)
-    if chart.positions is not None and spec.sort is None and spec.form in ("line", "columns", "stacked"):
+    if chart.positions is None and spec.form == "line" and spec.sort not in (None, spec.category):
+        raise ArtifactError("a line follows its periods, and these have no order of their own", fix=(
+            "leave `sort` out, or draw bars"))
+    if chart.positions is not None and (spec.form == "line" or (spec.sort is None and spec.form in (
+            "columns", "stacked"))):  # a line runs through time, whatever the rows were chosen by
         keep.sort(key=lambda i: (chart.positions or [])[i])
     if by and spec.top:
         chart.remarks += [material.say(SOME_SHOWN, some=spec.top, all=len(keep))] if spec.top < len(keep) else []
@@ -233,7 +242,8 @@ def _parts(chart: Chart, top: int | None, material: Material) -> None:
         raise ArtifactError("these figures do not add up to a whole", fix="draw bars")
     most, rest = min(top or MOST_PARTS, MOST_PARTS), []
     if len(pairs) > most:
-        pairs, rest = pairs[:most - 1], pairs[most - 1:]
+        large = sorted(range(len(pairs)), key=lambda i: -pairs[i][1])[:most - 1]
+        pairs, rest = [pairs[i] for i in sorted(large)], [p for i, p in enumerate(pairs) if i not in large]
         chart.remarks.append(material.say(SMALLER_ONES, len(rest)))
     chart.series = [Series(n, [v], i) for i, (n, v) in enumerate(pairs)]
     if rest:
@@ -266,6 +276,20 @@ def _fits(chart: Chart, label: Column) -> None:
             raise ArtifactError("a stack needs parts", fix="name the column of the parts in `by`, or draw columns")
         if not addable(chart.unit, chart.unit) or min(drawn) < 0:
             raise ArtifactError("these figures can't be stacked: they don't add up", fix="draw a line for each")
+
+
+def _named_and_drawn(chart: Chart, spec: ChartSpec, material: Material) -> None:
+    """Whether what the title names is there to see."""
+    if chart.positions is not None or not (spec.top or spec.form == "share"):
+        return
+    drawn = {*chart.labels, *(s.name for s in chart.series)}
+    rest = _WITHOUT.split(chart.title)[0]
+    for name in sorted(drawn, key=len, reverse=True):
+        rest = rest.replace(name, " ")
+    for (name,) in material.grid(spec.source, [spec.category]).shown:
+        if name not in drawn and len(name) > 2 and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", rest):
+            raise ArtifactError(f"the title names {name}, which the chart leaves out", fix=(
+                "draw it too, or name only what is drawn"))
 
 
 def _points(chart: Chart, grid: Grid, label: Column, values: list[Column], by: Column | None,

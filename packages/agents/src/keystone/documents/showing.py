@@ -33,6 +33,8 @@ class Source:
     show_chars: int
     caveats: list[str] = field(default_factory=list)
     has_pages: bool = False
+    by_code: bool = False
+    """Made by code or text a model wrote: its figures can be cited, its words are no source."""
     read_at: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.UTC))
 
 
@@ -59,7 +61,7 @@ def hold_text(ctx: RunContext, source: Source, about: dict[str, Any], passages: 
     """Hold `passages` with what is known `about` their source; `lines` is how each reads to the model."""
     known = {k: v for k, v in about.items() if v}
     result = hold(ctx, {**known, "passages": list(passages)}, kind=source.kind, source=source.tool, args=source.args,
-                  lists={}, caveats=source.caveats, fresh_at=source.read_at)
+                  lists={}, caveats=source.caveats, fresh_at=source.read_at, by_code=source.by_code)
     shown: list[str] = []
     used = 0
     for i, line in enumerate(lines):
@@ -74,7 +76,7 @@ def hold_text(ctx: RunContext, source: Source, about: dict[str, Any], passages: 
             f"{source.what}'s name and page." if source.has_pages else
             f"Cite the {source.what} as {{{result.id}.{source.named}}} in each sentence that uses it.")
     head = f"{result.id}: the {source.what}'s text in {len(lines)} passages. {cite}{more}"
-    body = [*(f"{k}: {v}" for k, v in known.items()), *shown]
+    body = [*(f"{k}: {v or '(none)'}" for k, v in about.items() if v or k == "title"), *shown]
     return f"{head}\n{fence(chr(10).join(body), source.tool, source.what)}", {"result_ids": [result.id]}
 
 
@@ -88,7 +90,7 @@ def hold_tables(ctx: RunContext, source: Source, about: dict[str, Any], tables: 
                       args=source.args, units=table.units, caveats=source.caveats,
                       lists={"rows": ListInfo(returned=len(table.rows), total=table.total,
                                               truncated=table.total > len(table.rows))},
-                      fresh_at=source.read_at)
+                      fresh_at=source.read_at, by_code=source.by_code)
         ids.append(result.id)
         view = view_of(ctx, result)[0]
         fits = not views or sum(map(len, views)) + len(view) <= source.show_chars

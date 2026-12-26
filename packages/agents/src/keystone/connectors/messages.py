@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from email import message_from_bytes
 from email.message import EmailMessage
-from email.policy import SMTP, default
+from email.policy import EmailPolicy, default
 from email.utils import format_datetime, make_msgid
 from html.parser import HTMLParser
 from typing import Any
@@ -21,7 +21,17 @@ UNSEEN = frozenset({"script", "style", "head", "title", "template"})
 VOID = frozenset({"br", "hr", "img", "input", "meta", "link", "col", "area", "base", "embed", "source", "wbr"})
 _HIDDEN = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|mso-hide\s*:\s*all", re.I)
 _ID = re.compile(r"<[^<>\s]+>")
+_KIND = re.compile(rb"^content-type:", re.I | re.M)
 PREVIEW_CHARS = 200
+
+
+class _Sent(EmailPolicy):
+    """Ids of other mails as they are: the library writes a long one as encoded words, which no program knows again."""
+
+    def fold_binary(self, name: str, value: str) -> bytes:
+        if name not in ("In-Reply-To", "References"):
+            return super().fold_binary(name, value)
+        return f"{name}: {f'{self.linesep} '.join(value.split())}{self.linesep}".encode("ascii", "replace")
 
 
 class _Words(HTMLParser):
@@ -71,9 +81,22 @@ def preview_of(text: str) -> str:
 def _header(message: Any, name: str) -> Any:
     """A header, or None when it is missing or too broken to read: senders write what they like."""
     try:
-        return message[name]
+        raw = next((value for key, value in message.raw_items() if key.casefold() == name), None)
+        return None if raw is None else default.header_factory(name, _said(raw))
     except Exception:
         return None
+
+
+def _said(raw: str) -> str:
+    """Letters that a sender put into a header as they are, which the library leaves as undecoded bytes."""
+    return "".join(raw.splitlines()).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def _parsed(raw: bytes) -> Any:
+    try:
+        return message_from_bytes(raw, policy=default)
+    except (ValueError, IndexError):  # the library can't read what kind a part is: then all of it is text
+        return message_from_bytes(_KIND.sub(b"X-Content-Type:", raw), policy=default)
 
 
 def _people(message: Any, name: str) -> list[Person]:
@@ -104,13 +127,14 @@ def _text(message: Any) -> str:
 def read_message(raw: bytes, id: str, *, at: datetime | None = None, thread: str | None = None, cut: bool = False,
                  unread: bool = False) -> Mail:
     """`at`: when it arrived, as the mailbox says; the date a mail names is its sender's word."""
-    message = message_from_bytes(raw, policy=default)
+    message = _parsed(raw)
     body = _text(message)
     names = [part.get_filename() for part in message.walk()]
     return Mail(id=id, sender=next(iter(_people(message, "from")), Person(address="")), to=_people(message, "to"),
                 cc=_people(message, "cc"), reply_to=_people(message, "reply-to"),
                 subject=" ".join(str(_header(message, "subject") or "").split()), body=body, preview=preview_of(body),
-                at=at or _date(message), attachments=[" ".join(n.split()) for n in names if n], unread=unread, cut=cut,
+                at=at or _date(message), attachments=[" ".join(_said(n).split()) for n in names if n],
+                unread=unread, cut=cut,
                 message_id=next(iter(_ID.findall(str(_header(message, "message-id") or ""))), ""),
                 references=_ID.findall(str(_header(message, "references") or "")), thread=thread)
 
@@ -122,7 +146,7 @@ def _date(message: Any) -> datetime | None:
 
 def write_message(account: str, mail: MailContent, files: Sequence[File]) -> bytes:
     """Plain text with its files, ready to go. The library that writes it refuses a line break in a header."""
-    message = EmailMessage(policy=SMTP)
+    message = EmailMessage(policy=_Sent(linesep="\r\n"))
     message["From"] = account
     for name, people in (("To", mail.to), ("Cc", mail.cc)):
         if people:

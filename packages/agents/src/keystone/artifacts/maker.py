@@ -122,6 +122,12 @@ class Artifacts:
 
         return await asyncio.to_thread(work)
 
+    async def deliver(self, ctx: RunContext, title: str, files: Mapping[str, bytes], *, kind: str = "file",
+                      record: Mapping[str, Any] | None = None, sources: Sequence[str] = ()) -> Result:
+        """Keep files that were made elsewhere (`deliver` says it for tools)."""
+        named = [File(Path(name).name, data) for name, data in files.items()]
+        return await asyncio.to_thread(self.keep, ctx, Made(title, named, dict(record or {})), kind, sources=sources)
+
     def keep(self, ctx: RunContext, made: Made, kind: str, *, spec: ArtifactSpec | None = None,
              call: str | None = None, sources: Sequence[str] = (), revises: Result | None = None) -> Result:
         """Keep the files for the person, and hold what they are for the run."""
@@ -202,6 +208,4 @@ async def deliver(ctx: RunContext, title: str, files: Mapping[str, bytes], *, ki
     service: Artifacts | None = ctx.service("artifacts")
     if service is None:
         raise ArtifactError("no artifacts are kept here")
-    named = [File(Path(name).name, data) for name, data in files.items()]
-    made = Made(title, named, dict(record or {}))
-    return await asyncio.to_thread(service.keep, ctx, made, kind, sources=sources)
+    return await service.deliver(ctx, title, files, kind=kind, record=record, sources=sources)

@@ -17,6 +17,7 @@ from keystone.connectors import connector_problems
 from keystone.core.errors import ConfigError, KeystoneError, Problem
 from keystone.core.project import load_project
 from keystone.observability import observability_problems
+from keystone.own_agents import own_agent_problems
 from keystone.standing import look_back_problems, standing_problems
 
 T = TypeVar("T")
@@ -30,7 +31,7 @@ def project_problems(path: Path | None, **options: Any) -> tuple[Keystone | None
         return None, exc.problems or [exc.as_problem()]
     ks = Keystone.from_project(project, check=False, **options)
     return ks, [*ks.problems(), *extra_problems(project), *standing_problems(ks), *observability_problems(ks),
-                *connector_problems(ks), *brief_problems(ks), *look_back_problems(ks)]
+                *connector_problems(ks), *brief_problems(ks), *own_agent_problems(ks), *look_back_problems(ks)]
 
 
 def report(problems: list[Problem]) -> int:

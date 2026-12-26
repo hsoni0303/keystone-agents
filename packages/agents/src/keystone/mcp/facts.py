@@ -46,6 +46,12 @@ class ToolFacts(BaseModel):
     paging: Paging | None = None
     roles: dict[str, Role] = Field(default_factory=dict)
     whole: bool = False
+    as_of: str | None = None
+    """The field with the time the figures are from."""
+    origin: str | None = None
+    """Who publishes the figures, as a reader knows them."""
+    outside: bool = False
+    """It passes on what others wrote, though its server is trusted."""
     units: dict[str, str] = Field(default_factory=dict)
     meanings: dict[str, str] = Field(default_factory=dict)
 

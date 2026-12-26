@@ -7,9 +7,9 @@ In a few minutes you have an agent that answers a question, first in Python and 
 keystone is not on PyPI yet: install it from a checkout. Take only the extras you use.
 
 ```bash
-pip install -e packages/core -e packages/verify -e packages/agents   # agents, teams, tools, context, checks
-pip install -e "packages/agents[server,mcp,files]"                   # then some extras
-pip install -e "packages/agents[all]"                                # or everything built so far
+pip install -e packages/core -e packages/verify -e packages/computer -e packages/agents   # agents, teams, tools, checks
+pip install -e packages/voice -e "packages/agents[server,mcp,files]"                      # then some extras
+pip install -e packages/voice -e "packages/agents[all]"                                   # or everything built so far
 ```
 
 | Extra | Adds |

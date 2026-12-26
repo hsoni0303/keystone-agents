@@ -71,6 +71,8 @@ class FeedbackConfig(Strict):
     readers: list[str] = Field(default_factory=list, description=(
         "roles that may read reported and badly rated answers of everybody (none: nobody may)"))
     keep_days: int = Field(default=90, ge=1, description="days an answer and its scores are kept")
+    tell_agents: bool = Field(default=False, description=(
+        "what a person writes against an answer goes along with their next question in that chat"))
 
 
 class JudgesConfig(Strict):

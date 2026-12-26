@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from keystone.brief.config import BriefConfig
 from keystone.brief.parts import Brief, Part
 from keystone.brief.sections import Answered, Look, Source, ours, own
+from keystone.brief.tool import brief_tool
 from keystone.core.errors import KeystoneError, NotFoundError, Problem, setting_problem, told
 from keystone.core.pack import calendar_of
 from keystone.core.plugins import import_object
@@ -24,6 +25,7 @@ from keystone.core.words import phrase
 from keystone.standing.comparing import Figures
 from keystone.storage import Due
 from keystone.timetable import Next, Timetable
+from keystone.tools import MORNING_BRIEF
 
 if TYPE_CHECKING:
     from keystone.agents import Keystone
@@ -77,6 +79,9 @@ class Briefs:
         self.timetable.on(BRIEF, self._write_due)
         self.timetable.on_settings.append(self._plan_anew)
         keystone.services[BRIEF] = self
+        if self.given:
+            keystone.builder.defined_tools.setdefault(MORNING_BRIEF, brief_tool(self))
+            keystone.builder.forget()
 
     def __bool__(self) -> bool:
         return self.keystone.features.brief and self.given and bool(self.keystone.services.get("notices"))
@@ -92,7 +97,7 @@ class Briefs:
         """They want one from now on, or want it otherwise."""
         asked = wish if isinstance(wish, Wish) else Wish.model_validate(dict(wish or {}))
         changes = asked.model_dump(exclude_none=True)
-        await self._change(person, lambda kept: (kept or self._first()).model_copy(update=changes))
+        await self._change(person, lambda kept: (kept or self.first()).model_copy(update=changes))
 
     async def section(self, person: Principal, name: str, *, wanted: bool) -> None:
         """Whether a section is in their next ones."""
@@ -114,10 +119,11 @@ class Briefs:
     async def write(self, person: Principal) -> Brief:
         """One as it would be now, without telling anybody."""
         kept, _ = await self.of(person)
-        brief, _ = await self._written(person, kept or self._first(), away=False)
+        brief, _ = await self._written(person, kept or self.first(), away=False)
         return brief
 
-    def _first(self) -> Kept:
+    def first(self) -> Kept:
+        """As somebody has it who names nothing."""
         return Kept(at=self.config.at, every=self.config.every)
 
     async def _change(self, person: Principal, rule: Callable[[Kept | None], Kept]) -> None:
@@ -138,8 +144,8 @@ class Briefs:
         """One a day at most, whatever they change about its time."""
         now = self.timetable.now()
         done = datetime.combine(kept.day + A_DAY, time(), zone) - timedelta(seconds=1) if kept.day else now
-        return Schedule(every=kept.every, at=(kept.at,), timezone=zone.key).next(
-            max(now, done), calendar_of(self.keystone.pack).weekend)
+        return calendar_of(self.keystone.pack).next(
+            Schedule(every=kept.every, at=(kept.at,), timezone=zone.key), max(now, done))
 
     # writing one
 
@@ -171,8 +177,9 @@ class Briefs:
         """The brief, and what its answers rested on, for the next one. `away`: nobody can be signed in as them."""
         now, zone, display = self.timetable.now(), await self.timetable.zone(person), self.keystone.display
         titles = {name: title for name, title in self.config.named(display).items() if name not in kept.without}
+        preferences = self.keystone.services.get("preferences")
         look = Look(since=kept.since or now - A_DAY, now=now, zone=zone, names=tuple(titles), read=kept.read,
-                    display=display)
+                    display=display, preferences=await preferences.of(person) if preferences else {})
         found = await asyncio.gather(*(
             self._part(name, title, person, look, away=away) for name, title in titles.items()))
         parts = [f if isinstance(f, Part) else f.part for f in found if isinstance(f, Part) or not f.same]

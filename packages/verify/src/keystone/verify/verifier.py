@@ -12,12 +12,13 @@ from pydantic import BaseModel
 from keystone.core.references import cited_results, resolve, rests_on
 from keystone.core.results import Results
 from keystone.core.specparts import CheckMode
-from keystone.verify import checks as _checks  # noqa: F401  (these three register the built-in checks)
+from keystone.verify import checks as _checks  # noqa: F401  (these four register the built-in checks)
 from keystone.verify import comparing as _comparing  # noqa: F401
+from keystone.verify import counting as _counting  # noqa: F401
 from keystone.verify import names as _names  # noqa: F401
 from keystone.verify.brackets import without_footnotes
 from keystone.verify.checks import carry_caveats
-from keystone.verify.figures import closed, link_figures, without_braces
+from keystone.verify.figures import closed, link_figures, sourced, without_braces
 from keystone.verify.protocols import CHECKS, CheckContext, Issue
 from keystone.verify.schemas import references_in, with_texts
 
@@ -55,7 +56,7 @@ def _fix(obj: BaseModel, ctx: CheckContext, modes: Mapping[str, CheckMode]) -> t
         def linked(text: str) -> str:
             if text in from_code:
                 return text
-            plain, unbraced = without_braces(closed(text, ctx.results), held)
+            plain, unbraced = without_braces(sourced(closed(text, ctx.results), ctx.results), held)
             with_links, links = link_figures(plain, held)
             said, footnotes = without_footnotes(with_links, held, shown)
             notes.extend([*unbraced, *links, *footnotes])
@@ -92,5 +93,7 @@ def verify(obj: BaseModel, ctx: CheckContext, modes: Mapping[str, CheckMode]) ->
         except Exception:
             _fault(verdict, name)
             continue
-        (verdict.refused if mode == "send_back" else verdict.logged).extend(issues)
+        said = {(i.path, i.message) for i in verdict.refused}  # two checks may find the same
+        (verdict.refused if mode == "send_back" else verdict.logged).extend(
+            i for i in issues if (i.path, i.message) not in said)
     return verdict

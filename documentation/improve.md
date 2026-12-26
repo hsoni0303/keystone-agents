@@ -43,6 +43,8 @@ People with a role in [`server.agent_editors`](editing-agents.md) then decide in
 | `POST /improvements/{id}/keep` | the agent gets the lessons as a new version |
 | `POST /improvements/{id}/drop` | the agent stays as it is |
 
+`measured` has the numbers behind it, for `train` and `held_out`: how many `cases`, and the share that passed `before` and `after`. The lessons are decided on the first; the second shows whether they hold on cases nobody looked at.
+
 **Did it help real people too?** With [feedback or judges](observability.md) switched on, one that was kept also has `marks`: how many answers the agent gave in the 30 days before and in up to 30 days since, how many of them were marked, and how many were marked bad. Read them as a hint, for other things change in 30 days as well. Nothing is taken back by itself.
 
 ## What it needs

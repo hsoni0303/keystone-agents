@@ -50,6 +50,15 @@ BY_AGENT: Final = "keystone_agent"
 ASKED_BY_AGENT: Final = "asked_by_agent"
 """The service that says so of the running question."""
 
+TOLD_BY_AGENT: Final = "told_by_agent"
+"""The service that says an agent sent a message into the person's own question."""
+
+SENT: Final = "sent_meanwhile"
+"""The service with what the person sent to an agent at work, once it was read."""
+
+GO_AHEAD: Final = "go_ahead"
+"""The service with which an app says for one run that a research begins without showing its questions first."""
+
 ENTRY: Final = "entry"
 """The service that names the agent the person asked."""
 
@@ -68,8 +77,20 @@ INSTRUCTIONS: Final = "instructions"
 GOES_ON_ELSEWHERE: Final = "goes_on_elsewhere"
 """The service that says whether another server has the run by now, asked when it is stopped here."""
 
+STILL_OURS: Final = "still_ours"
+"""The service that says whether this server still has the run, asked right before something outside is changed."""
+
 STILL_AT_WORK: Final = "still_at_work"
 """The service that says what an agent is told that wants to end while a tool still works for it."""
+
+SPOKEN: Final = "spoken"
+"""The service that says that the running question was asked aloud, and what a client says of it in `forwardedProps`."""
+
+IN_PARTS: Final = "in_parts"
+"""The service that says that somebody hears the answer: its checked sentences go out while the rest is written."""
+
+SAID: Final = "said_in_parts"
+"""The service with the sentences that went out so."""
 
 TRIAL: Final = "trial"
 """The service that uses what a draft describes, once the checks have nothing against it (`keystone.verify`)."""
@@ -124,6 +145,12 @@ def person_words(ctx: Any, messages: Iterable[Any] = ()) -> list[str]:
     said = [asked, *map(str, ctx.service(SETTLED) or []),
             *map(str, ctx.service(OWN_WORDS) or [])]
     return said + [m.text for m in messages if asks(m) and not by_agent(m)] if ctx.frame.depth == 0 else said
+
+
+WITHHELD = "withheld"
+"""The service with the tools that the agent a person talks to does without in this chat."""
+REMOVED = "removed_agents"
+"""The service with the agents of the project that this person does without."""
 
 
 def add_own_words(ctx: Any, *words: str) -> None:

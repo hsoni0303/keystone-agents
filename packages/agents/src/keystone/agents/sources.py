@@ -216,6 +216,10 @@ def _says_something(result: Result) -> bool:
     return result.outside and result.is_source and result.kind != "calculation"
 
 
+ABOUT = ("title", "url", "file", "document", "published", "heading", "read")
+"""What a held page or document says of itself."""
+
+
 @dataclass(frozen=True)
 class Place:
     """Where something from outside stands: what its source is called, and the words there."""
@@ -232,14 +236,13 @@ class Place:
 
 
 def place_of(found: Resolved, statement: str) -> Place:
-    """The cited place: the passage itself, or of a page or document cited as a whole the passages nearest to the
-    statement."""
-    node, passage = found.result.value, None
+    """The cited place: the passage itself, or the row of a list; of a page, a document or a list cited as a whole the
+    passages or rows nearest to the statement."""
+    node, passage, row = found.result.value, None, None
     about: dict[str, str] = {}
     for key in [*found.path, None]:
         if isinstance(node, dict):
-            about |= {k: v for k, v in node.items() if k in ("title", "url", "file", "document", "published", "heading")
-                      and isinstance(v, str)}
+            about |= {k: v for k, v in node.items() if k in ABOUT and isinstance(v, str)}
             passage = node.get("text") or node.get("snippet") or passage
             pages = node.get("passages")
             if isinstance(pages, list) and (key != "passages"):
@@ -247,9 +250,15 @@ def place_of(found: Resolved, statement: str) -> Place:
         elif isinstance(node, str) and "passages" in found.path:
             passage = node
         try:
+            of_list = isinstance(node, list)
             node = node[key] if key is not None else None
+            row = node if of_list and node is not None else row
         except (KeyError, IndexError, TypeError):
             break
+    if passage is None and row is not None:
+        passage = text_of(row)[:PASSAGE_CHARS]
+    elif passage is None and isinstance(found.value, list):
+        passage = _nearest([text_of(one) for one in found.value], statement)
     return Place(about, str(passage or text_of(found.result.value)[:PASSAGE_CHARS]))
 
 

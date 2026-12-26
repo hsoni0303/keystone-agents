@@ -8,7 +8,8 @@ import asyncio
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -18,6 +19,7 @@ from langgraph.runtime import get_runtime
 
 from keystone.core.errors import described
 from keystone.core.run import current
+from keystone.core.shell import SandboxError
 from keystone.sandbox.life import Cause, answers, cause_of, ended
 
 if TYPE_CHECKING:
@@ -39,6 +41,8 @@ class _Box:
         self.lock = threading.Lock()
         self.sandboxes, self.copy, self.tell = sandboxes, copy, tell
         self.box: Any = None
+        self.working = 0
+        """How much is done with it now."""
         self.ends = 0.0
         self.seen = ""
         self.note = ""
@@ -117,8 +121,9 @@ def _tried(work: Callable[[Any], T], box: Any) -> T | Exception:
 def _file_work(name: str, *, changes: bool = False) -> tuple[Any, Any]:
     """A file tool of Deep Agents, done by the sandbox itself, for both ways it is called."""
     def work(self: ChatSandbox, *given: Any, **named: Any) -> Any:
-        return self.of_chat().use(lambda box: getattr(box, name)(*given, **named), _file_failed,
-                                  command=False, changes=changes)
+        with self.of_chat() as held:
+            return held.use(lambda box: getattr(box, name)(*given, **named), _file_failed,
+                            command=False, changes=changes)
 
     async def awork(self: ChatSandbox, *given: Any, **named: Any) -> Any:
         return await asyncio.to_thread(work, self, *given, **named)
@@ -133,8 +138,8 @@ def _file_failed(done: Any) -> bool:
 
 
 class ChatSandbox(BaseSandbox):
-    """The running chat's own sandbox. At most `most` are open: the one unused longest is ended for a new one. With
-    `kept`, the next sandbox of a chat has the files of the one before."""
+    """The running chat's own sandbox. At most `most` are open: the one unused longest is ended for a new one,
+    but none while it works. With `kept`, the next sandbox of a chat has the files of the one before."""
 
     def __init__(self, start: Callable[[], Any], *, seconds: float, most: int, end: Callable[[Any], None] = ended,
                  failed: Callable[[Any, Cause], None] = lambda box, cause: ended(box), kept: KeptFiles | None = None
@@ -148,30 +153,40 @@ class ChatSandbox(BaseSandbox):
     def id(self) -> str:
         return "chat-sandbox"
 
-    def of_chat(self) -> _Box:
+    @contextmanager
+    def of_chat(self) -> Iterator[_Box]:
         ctx = current(get_runtime())
         person = ctx.principal.hashed_id()
         key = (person, ctx.thread_id or ctx.run_id)
         copy = self.kept.of(person, ctx.thread_id) if self.kept is not None and ctx.thread_id else None
         with self._lock:
+            idle = [k for k, box in self._boxes.items() if not box.working and k != key]
+            over = len(self._boxes) + (key not in self._boxes) - self._most
+            if over > len(idle) and key not in self._boxes:
+                raise SandboxError("every sandbox of this server is at work", fix="try again in a minute")
             held = self._boxes.setdefault(key, _Box(self, copy, ctx.emit))
             held.tell = ctx.emit
+            held.working += 1
             self._boxes.move_to_end(key)
-            over = [self._boxes.popitem(last=False)[1] for _ in range(len(self._boxes) - self._most)]
-        for box in over:
-            box.close()
-        return held
+            closing = [self._boxes.pop(k) for k in idle[:max(0, over)]]
+        try:
+            for box in closing:
+                box.close()
+            yield held
+        finally:
+            with self._lock:
+                held.working -= 1
 
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
-        held = self.of_chat()
-        try:
-            done: ExecuteResponse = held.use(lambda box: box.execute(command, timeout=timeout),
-                                             lambda ran: ran.exit_code != 0, command=True)
-        except Exception as exc:
-            if not held.note:
-                raise
-            done = ExecuteResponse(output=described(exc), exit_code=1)
-        note, held.note = held.note, ""
+        with self.of_chat() as held:
+            try:
+                done: ExecuteResponse = held.use(lambda box: box.execute(command, timeout=timeout),
+                                                 lambda ran: ran.exit_code != 0, command=True)
+            except Exception as exc:
+                if not held.note:
+                    raise
+                done = ExecuteResponse(output=described(exc), exit_code=1)
+            note, held.note = held.note, ""
         return replace(done, output=note + done.output) if note else done
 
     ls, als = _file_work("ls")

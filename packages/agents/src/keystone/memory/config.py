@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from keystone.core.plugins import ImplSpec
 from keystone.core.strict import Strict
@@ -75,13 +76,35 @@ class PastChatsConfig(_Settings):
     keep_days: int | None = Field(default=None, ge=1, description="days an answer is kept (default: until deleted)")
 
 
+class NotebookConfig(_Settings):
+    """What each agent notes for itself about its work with the person."""
+
+    most: int = Field(default=15, ge=1, description="lines one agent keeps for one person; it reads all of them always")
+    max_chars: int = Field(default=240, ge=20, description="the longest line")
+
+
 class MemoryConfig(Strict):
 
     meanings: MeaningsConfig = Field(default_factory=MeaningsConfig, description="the person's own meaning of a word")
     profile: ProfileConfig = Field(default_factory=ProfileConfig, description="who they are and how they work")
     past_chats: PastChatsConfig = Field(default_factory=PastChatsConfig, description="their earlier questions")
+    notebook: NotebookConfig | None = Field(default=None, description=(
+        "a notebook that each agent people talk to keeps of its own work, `{}` for the defaults (default: none)"))
     kinds: dict[str, ImplSpec] = Field(default_factory=dict, description=(
         "kinds of your own by name: `{impl: pkg.mod:Kind, config: {...}}`"))
+    never: dict[str, str] = Field(default_factory=dict, description=(
+        "what is never remembered, whoever asks: a name for it, as the person reads it, and a regular expression that "
+        "finds it (upper and lower case are the same): `{what you own: '\\b(own|hold)\\b.*\\bshares\\b'}`"))
     confirm: Literal["ask", "own_words", "never"] = Field(default="ask", description=(
         "whether the person is asked before an agent keeps something: always (`ask`), only for what their own words "
         "don't say (`own_words`; a meaning is always asked about), or `never`"))
+
+    @field_validator("never")
+    @classmethod
+    def _expressions(cls, never: dict[str, str]) -> dict[str, str]:
+        for name, pattern in never.items():
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"never.{name} is no regular expression: {exc}") from None
+        return never

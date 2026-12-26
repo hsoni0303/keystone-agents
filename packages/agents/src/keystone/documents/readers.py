@@ -20,6 +20,7 @@ from keystone.documents.building import PICTURE, READERS, add, cut, filled, firs
 from keystone.documents.config import ReadLimits
 from keystone.documents.markdown import read_markdown
 from keystone.documents.model import Document, DocumentError, Passage, Table
+from keystone.documents.tabular import AsWritten
 
 ENDINGS: dict[str, str] = {
     ".pdf": "pdf", ".docx": "word", ".pptx": "slides", ".xlsx": "sheet", ".xlsm": "sheet", ".xls": "sheet",
@@ -47,6 +48,27 @@ def _office(path: Path, limits: ReadLimits) -> None:
         raise DocumentError(f"it unpacks to more than {limits.max_unpacked_bytes:,} bytes")
 
 
+WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _opened(body: Any) -> bool:
+    """Take what was inserted while changes are tracked, and what stands in content controls, out of what is around
+    it: the library passes over both. Whether there are tracked changes; they are read as if accepted."""
+    tracked = False
+    for one in [*body.iter(*(WORD + name for name in ("ins", "moveTo", "del", "moveFrom", "sdt", "smartTag",
+                                                      "customXml")))]:
+        around, name = one.getparent(), one.tag.removeprefix(WORD)
+        if around is None or around.tag in (f"{WORD}rPr", f"{WORD}trPr"):  # says that a mark or a row is new
+            continue
+        tracked = tracked or name in ("ins", "moveTo", "del", "moveFrom")
+        inside = one.find(f"{WORD}sdtContent") if name == "sdt" else one
+        gone = name in ("del", "moveFrom") or one.find(f"{WORD}sdtPr/{WORD}showingPlcHdr") is not None
+        for part in [] if gone or inside is None else list(inside):
+            one.addprevious(part)
+        around.remove(one)
+    return tracked
+
+
 @READERS.register("word")
 def read_word(path: Path, limits: ReadLimits) -> Document:
     docx = require_extra("docx", "files")
@@ -57,6 +79,8 @@ def read_word(path: Path, limits: ReadLimits) -> Document:
     heading = ""
     block: list[str] = []
     file = docx.Document(str(path))
+    if _opened(file.element.body):
+        notes.append("changes are tracked in it: it was read as if all of them were accepted")
     for item in file.iter_inner_content():
         if hasattr(item, "rows"):
             cells = [[(c._tc, c.text.strip()) for c in row.cells] for row in item.rows]
@@ -175,6 +199,32 @@ def _decoded(path: Path) -> str:
     return raw.decode("latin-1")
 
 
+_NUMBER = re.compile(r"(?P<before>\D{0,2}?)(?P<whole>\d{1,3}(?:\.\d{3})+|\d+)(?:,(?P<part>\d+))?(?P<after>\s?\D?)")
+_COMMA = re.compile(r"\D{0,2}(?:\d+,(?:\d{1,2}|\d{4,})|\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:\.\d{3}){2,})\s?\D?")
+_POINT = re.compile(r"\D{0,2}(?:\d+\.(?:\d{1,2}|\d{4,})|0\.\d+|\d{4,}\.\d+|\d{1,3}(?:,\d{3})+(?:\.\d+)?)\s?\D?")
+"""Numbers that can only be meant with a decimal comma, and only with a decimal point."""
+_EITHER = re.compile(r"\D{0,2}\d{1,3}\.\d{3}\s?\D?")
+UNSURE = "it doesn't show whether 1.234 is a thousand or a decimal in it: such numbers were left as they are written"
+
+
+def _with_points(lines: list[Sequence[Any]], delimiter: str) -> tuple[list[Sequence[Any]], str | None]:
+    """The lines of a file whose cells aren't parted by commas, its numbers with a decimal point; a note where nothing
+    says which they have."""
+    cells = [c for line in lines for c in line]
+    comma, point = any(map(_COMMA.fullmatch, cells)), any(map(_POINT.fullmatch, cells))
+    if comma and not point:
+        return [[_pointed(c) for c in line] for line in lines], None
+    if point or delimiter != ";" or not any(map(_EITHER.fullmatch, cells)):
+        return lines, None
+    return [[AsWritten(c) if _EITHER.fullmatch(c) else c for c in line] for line in lines], UNSURE
+
+
+def _pointed(cell: str) -> str:
+    m = _NUMBER.fullmatch(cell)
+    return cell if m is None else (m["before"] + m["whole"].replace(".", "") + (f".{m['part']}" if m["part"] else "")
+                                   + m["after"])
+
+
 @READERS.register("csv")
 def read_csv(path: Path, limits: ReadLimits) -> Document:
     text = _decoded(path)
@@ -183,8 +233,10 @@ def read_csv(path: Path, limits: ReadLimits) -> Document:
     except csv.Error:
         dialect = csv.excel
     lines, total = _some(([c.strip() for c in line] for line in csv.reader(io.StringIO(text), dialect)), limits)
+    lines, note = (lines, None) if dialect.delimiter == "," else _with_points(lines, dialect.delimiter)
     table = make_table(lines, limits, total=total)
-    return Document(kind="csv", tables=[table] if table else [], passages=[] if table else cut(text))
+    return Document(kind="csv", tables=[table] if table else [], passages=[] if table else cut(text),
+                    notes=[note] if note else [])
 
 
 @READERS.register("text")

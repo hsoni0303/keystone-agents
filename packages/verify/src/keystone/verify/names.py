@@ -80,7 +80,7 @@ def _is_said(own: str, said: set[str], left: list[str]) -> bool:
     return own in said or any(len(w) > 3 and any(x.startswith(w[:-1]) for x in left) for w in _words(own))
 
 
-def _sentences(text: str) -> Iterator[tuple[int, str]]:
+def sentences(text: str) -> Iterator[tuple[int, str]]:
     start = 0
     for end in _SENTENCE_END.finditer(text):
         yield start, text[start:end.start()]
@@ -178,5 +178,5 @@ def names(obj: BaseModel, ctx: CheckContext) -> list[Issue]:
     texts = [(path, text) for path, text in text_parts(obj) if BRACED.search(text)]
     return [Issue("names", path, f"{{{ref}}} is {own}'s, not {other}'s ({{{row}}} is the row of {own}): cite "
                                  f"{other}'s row, or say that it is {own}'s")
-            for path, text in dict.fromkeys([*texts, *slots]) for _, sentence in _sentences(text)
+            for path, text in dict.fromkeys([*texts, *slots]) for _, sentence in sentences(text)
             for ref, own, other, row in rows.wrong(sentence)]

@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import re
 from datetime import date, datetime, time
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -17,6 +17,10 @@ from keystone.core.daynames import local, written
 from keystone.core.strict import Strict
 from keystone.core.words import phrase, unfit
 
+NOT_CHECKED = phrase("Not fully checked")
+AS_OF, COVERS = phrase("Data as of {}."), phrase("Figures cover: {}.")
+"""What stands under an answer, for the eyes."""
+"""How the line begins that says so under an answer."""
 DAYS, POINTS = (phrase("{} day"), phrase("{} days")), (phrase("{} point"), phrase("{} points"))
 """One of them, and any other number."""
 CURRENCY_SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "INR": "₹", "JPY": "¥", "CNY": "¥", "AUD": "A$", "CAD": "C$"}
@@ -139,13 +143,20 @@ def as_number(text: str, display: Display = DEFAULT_DISPLAY) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def rounded(value: float, decimals: int) -> str:
+    """Halves go up, as people round them. In the machine 9.25 may be a little less: only 15 digits are sure."""
+    exact = Decimal(f"{value:.15g}" if abs(value) < 1e15 else value)
+    with localcontext(rounding=ROUND_HALF_UP):
+        return f"{exact:.{decimals}f}"
+
+
 def number(value: float, decimals: int, display: Display = DEFAULT_DISPLAY, *, fixed: bool = False) -> str:
     """A number with grouping and at most `decimals` decimals; trailing zeros removed unless `fixed` (then a
     fraction keeps all its decimals: 12.50, while 12 stays 12)."""
     if math.isnan(value) or math.isinf(value):
         return display.null
     negative = value < 0
-    text = f"{abs(value):.{max(decimals, 0)}f}"
+    text = rounded(abs(value), max(decimals, 0))
     whole, _, frac = text.partition(".")
     if not (fixed and frac.strip("0")):
         frac = frac.rstrip("0")
@@ -161,9 +172,14 @@ def _significant_decimals(value: float, significant: int, cap: int) -> int:
 
 
 def _tiny(value: float, decimals: int, display: Display) -> str | None:
-    """A non-zero value too small to show at this precision is shown as a bound, never as 0."""
+    """A non-zero value too small to show at this precision keeps its first digit, up to two places further on, and is
+    shown as a bound beyond them, never as 0."""
     if value == 0 or abs(value) >= 10 ** -decimals:
         return None
+    for more in (1, 2):
+        if abs(value) >= 10 ** -(decimals + more):
+            return number(value, decimals + more, display)
+    decimals += 2
     return ("<" if value > 0 else ">-") + number(10 ** -decimals, decimals, display)
 
 
@@ -191,7 +207,7 @@ def as_moment(value: Any) -> datetime | date | None:
         return value
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value)
+            return date.fromisoformat(value) if len(value) == len("2026-12-24") else datetime.fromisoformat(value)
         except ValueError:
             return None
     return None

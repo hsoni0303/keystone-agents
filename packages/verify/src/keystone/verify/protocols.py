@@ -53,6 +53,16 @@ class CheckContext:
     """The run's day; None where a check runs outside of a run."""
     turns: list[dict[str, Any]] = field(default_factory=list)
     """The chat's earlier questions with what they answered (`keystone.context.recall.Turn`)."""
+    asked: str = ""
+    """The question, or what a member was asked for."""
+    alone: bool = False
+    """Nobody is there: the run began at a set time or because something happened."""
+    done: frozenset[str] = frozenset()
+    """The agent's tools that did their work for this question. One that was refused, or failed, is not among them."""
+    does: dict[str, str] = field(default_factory=dict)
+    """What the agent's tools do (`ToolMeta.does`), by their names."""
+    before: frozenset[str] = frozenset()
+    """The tools that did their work for an earlier question of the chat."""
     _held: dict[tuple[str, ...], Held] = field(default_factory=dict, repr=False)
 
     @property

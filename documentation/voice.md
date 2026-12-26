@@ -41,6 +41,7 @@ It is worked on and checked like any other: the same agents, tools, approvals an
 | | |
 |---|---|
 | The answer opens with a few short sentences that can be followed by ear, and has little after them | `voice.answers.sentences` (3) |
+| In a call, each checked sentence is said while the next is written ([Live calls](live-calls.md#how-a-call-goes)) | `voice.answers.in_parts` (true) |
 | Tools that take long can be left out | `voice.answers.tools_off: [make_artifact, data_task]` (none) |
 | The models can think less | `voice.answers.effort: low` (as each agent says) |
 
@@ -110,7 +111,7 @@ class Mouth:
 
 `Voice(ks, stt=Ears(), tts=Mouth())` uses them directly.
 
-A wav clip that was recorded faintly is brought up to a normal loudness before a voice is made from it: a voice is as loud as its clip. Other formats are used as they are.
+A wav clip that was recorded faintly is brought up to a normal loudness before a voice is made from it: a voice is as loud as its clip. It also gets half a second of quiet at its end, or sentences would begin with that quiet. Other formats are used as they are.
 
 ## Over HTTP
 

@@ -23,7 +23,9 @@ keystone-agents is a Python library for agents whose answers can be checked: the
 - [Changing agents while the app runs](editing-agents.md): new versions, history, going back.
 - [Agents elsewhere (A2A)](a2a.md): offer your agents to other systems, and use theirs.
 - [Standing agents](standing-agents.md): agents that run on a schedule or when something changes.
+- [One assistant that hands work on](assistant.md): one lasting chat for each person, and longer work done by others that it follows.
 - [Channels and threads](channels.md): chats under topics, and work an agent starts in a chat of its own.
+- [Agents that people make](own-agents.md): made with one sentence and one yes, with rights that never grow.
 - [Binders](binders.md): instructions, files and memory for some of a person's chats.
 - [Shared chats](shares.md): a link to a copy of a chat.
 - [Notes](notes.md): a person's own short texts, and answers they keep.
@@ -34,6 +36,7 @@ keystone-agents is a Python library for agents whose answers can be checked: the
 - [Finding a chat](search.md): search over one's own chats.
 - [Limits for each person](limits.md): requests a minute, and questions at once.
 - [Keeping a question in bounds and on its aim](bounds-and-aim.md): what a question costs, limits, an advisor, a rubric, a check of what sources are cited for.
+- [A folder for each person](folder.md): files that all their agents share, and figures that keep their source.
 - [To-do lists](todos.md): what agents suggest and people decide, and everything that waits for a person in one list.
 - [Standing rules](rules.md): what agents may do without asking, must ask about, or never do, set by each person.
 - [An agent's own computer](computer.md): a browser, a terminal and a screen, in a container or on a server you give; watched and taken over.

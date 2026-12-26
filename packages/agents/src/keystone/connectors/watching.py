@@ -162,9 +162,9 @@ def watch_tool(connectors: Connectors) -> BaseTool:
                     **said, "entry": str(ctx.service("entry")), "tell": "always"}, asked_in=ctx.thread_id)
         except KeystoneError as exc:
             return refused(f"Not proposed: {exc.advice}")
-        return proposed(ctx, made, trigger, WATCH_MAIL)
+        return proposed(ctx, made, standing.words(made), WATCH_MAIL)
 
-    return own_tool(watch_mail, holds=True, needs_person=True,
+    return own_tool(watch_mail, holds=True, needs_person=True, does="arranges",
                     description="Propose to be there when certain mail comes: use it when the person asks to be told "
                                 "of new mail. The person confirms it; you can't.")
 

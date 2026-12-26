@@ -34,7 +34,7 @@ def prompt_chars(messages: Sequence[BaseMessage], tools: Sequence[Any] = ()) -> 
 def _tool_json(tool: Any) -> Any:
     try:
         return convert_to_openai_tool(tool)
-    except (ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError, AttributeError, LookupError):
         return str(tool)
 
 

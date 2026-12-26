@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from keystone.agents.sources import Place, place_of
@@ -82,7 +83,8 @@ class Ledger(Found):
         for number, one in enumerate(self.evidence, 1):
             place = one.place
             also = ", ".join(self._elsewhere(place))
-            about = [place.address, place.about.get("published"), f"the same text at {also}" if also else None]
+            about = [place.address, place.about.get("published"), place.about.get("read"),
+                     f"the same text at {also}" if also else None]
             yield f"{number}. ({one.question}) {one.reads} [{', '.join(filter(None, about))}]"
 
     def rows(self, order: Iterable[str]) -> list[dict[str, Any]]:
@@ -90,7 +92,7 @@ class Ledger(Found):
         at = {question: i for i, question in enumerate(order)}
         rows = [{"n": str(n), "question": e.question, "says": e.says, **({"words": e.words} if e.words else {}),
                  "source": e.place.address,
-                 **{k: e.place.about[k] for k in ("title", "published") if k in e.place.about},
+                 **{k: e.place.about[k] for k in ("title", "published", "read") if k in e.place.about},
                  **({"same_text_at": also} if (also := self._elsewhere(e.place)) else {})}
                 for n, e in enumerate(self.evidence, 1)]
         return sorted(rows, key=lambda row: at[str(row["question"])])
@@ -112,6 +114,8 @@ def same_text(one: str, other: str) -> bool:
     return bool(a and b) and len(a & b) >= SAME_TEXT * min(len(a), len(b))
 
 
-def _stretches(text: str) -> set[tuple[str, ...]]:
+@lru_cache(maxsize=512)
+def _stretches(text: str) -> frozenset[int]:
+    """Taken apart once: each passage is compared with every other, again and again."""
     said = words(text)
-    return {tuple(said[i:i + 5]) for i in range(len(said) - 4)}
+    return frozenset(hash(tuple(said[i:i + 5])) for i in range(len(said) - 4))

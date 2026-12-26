@@ -10,9 +10,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
-from keystone.sandbox.config import DockerConfig
-from keystone.sandbox.containers import ask_docker
-from keystone.sandbox.shell import SandboxError
+from keystone.core.containers import DockerConfig, ask_docker
+from keystone.core.shell import SandboxError
 
 SANDBOX, PROJECT, SERVER = "keystone.sandbox", "keystone.project", "keystone.server"
 """The labels of a container: that it is a sandbox, for which project, and of which server."""

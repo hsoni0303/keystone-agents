@@ -56,7 +56,7 @@ class ModelJudge:
 
     async def grade(self, case: Case) -> Grade:
         return await reply(self.models, self.model, self.task, self._asked(case), Grade, effort="low",
-                           person=self.person or "judge", background=self.person is None)
+                           person=self.person or "judge", priority="interactive" if self.person else "background")
 
     def fingerprint(self) -> str:
         return mark_of(self.models, self.model, self.task, self.rubric.criterion)

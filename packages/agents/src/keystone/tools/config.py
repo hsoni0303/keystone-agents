@@ -64,8 +64,14 @@ class FetchConfig(Strict):
 
     sites: list[str] = Field(default_factory=list, description="domains (and their subdomains) whose addresses the "
                                                                 "model may write itself, in answers too")
-    blocked_sites: list[str] = Field(default_factory=list, description="domains (and their subdomains) never read, not "
-                                                                        "even through a redirect")
+    blocked_sites: list[str] = Field(default_factory=list, description=(
+        "domains (and their subdomains) closed to agents: not read, not even through a redirect, left out of what a "
+        "search finds, and not opened by their browser. A person who has the computer in hand may open them"))
+    robots: bool = Field(default=False, description="reads only what a site's robots.txt lets this reader open")
+    user_agent: str = Field(default="keystone-agents", min_length=1, description=(
+        "the name the reader gives itself, and is meant by in a robots.txt: my-library/1.0 (+https://…)"))
+    agreed_sites: list[str] = Field(default_factory=list, description="domains (and their subdomains) that agreed to "
+                                                                       "be read, whatever their robots.txt says")
     max_pages: int = Field(default=20, ge=1, description="pages one question may read, over all its agents")
     allow_networks: list[str] = Field(default_factory=list, description="private networks that may be read, as CIDR "
                                                                          "(an intranet); all others are refused")

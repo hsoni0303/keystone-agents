@@ -38,19 +38,24 @@ class Upkeep:
         self.agents = agents
 
     async def watch(self) -> None:
-        """`look`, at first at once and then three times in the time after which a server counts as gone."""
-        if self.runs.records is None:
-            return
+        """`beat` and `look`, at first at once and then three times in the time after which a server counts as gone.
+        Beside each other: a sign-in that takes long must not make this server look gone."""
+        if self.runs.records is not None:
+            await asyncio.gather(self._often(self.beat), self._often(self.look))
+
+    async def _often(self, work: Callable[[], Awaitable[None]]) -> None:
+        assert self.runs.records is not None
         while True:
             try:
-                await self.look()
+                await work()
             except StorageError as exc:
                 log.warning("the server's runs could not be looked after: %s", exc)
             except Exception:
                 log.exception("looking after the server's runs failed")
             await asyncio.sleep(self.runs.records.lost_after / 3)
 
-    async def look(self) -> None:
+    async def beat(self) -> None:
+        """Say that this server works on its runs, and stop those it has lost."""
         records = self.runs.records
         if records is None:
             return
@@ -59,6 +64,12 @@ class Upkeep:
         for run in working:
             if run.key not in ours and run.outcome is None:
                 self.runs.lose(run)
+
+    async def look(self) -> None:
+        """Go on with what nobody works on."""
+        records = self.runs.records
+        if records is None:
+            return
         await self.runs.record_ends()
         if self.runs.stopping:
             return

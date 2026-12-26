@@ -39,11 +39,14 @@ class Cut:
     start: int = 0
     fields: list[str] | None = None
     sliced: bool = True
+    full: int | None = None
+    """The most rows the source gives at once, where that left no room for one to spare."""
 
 
 def make_view(body: Any, cut: Cut, *, keys: list[str] | None = None, forbidden: frozenset[str] = frozenset()
               ) -> dict[str, Any]:
-    """The view of an upstream body. A list longer than the page was read with one row to spare, so a cut is exact."""
+    """The view of an upstream body. A list longer than the page was read with one row to spare, so a cut is exact;
+    where there was no room for one, a full page counts as cut unless the source says how many there are."""
     data, removed = strip(body if isinstance(body, dict) else {"rows": body}, forbidden)
     notes = [f"withheld by the source's policy: {', '.join(sorted(removed))}"] if removed else []
     total = next((data[k] for k in LIST_TOTAL_KEYS if isinstance(data.get(k), int)), None)
@@ -58,7 +61,8 @@ def make_view(body: Any, cut: Cut, *, keys: list[str] | None = None, forbidden: 
         data[name] = rows
         reached = cut.start + len(rows)
         known = total if total is not None and total >= reached else len(item) if cut.sliced else None
-        more = len(item) > skip + cut.limit or bool(rows and (known or 0) > reached)
+        more = len(item) > skip + cut.limit or bool(rows and (known or 0) > reached) or (
+            known is None and cut.full is not None and len(item) >= cut.full)
         lists[name] = {"returned": len(rows), "truncated": more, "total": known}
         if not item:
             notes.append(EMPTY_NOTE.format(name=name))

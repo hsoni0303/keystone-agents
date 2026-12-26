@@ -34,7 +34,7 @@ def agent_as_tool(spec: AgentSpec, team: Team, *, name: str | None = None, descr
             ctx = outer.child(spec.name, call_id_for(outer, tool_name, runtime.tool_call_id if runtime else None),
                               spec.kind)
         else:
-            ctx = RunContext()
+            ctx = fresh() if (fresh := getattr(team, "fresh", None)) else RunContext()
         final = await MEMBER_KINDS.get(spec.kind)(spec, ctx, question, team)
         if what == "report":
             text = json.dumps({k: final.get(k) for k in ("object", "figures", "flags")}, ensure_ascii=False,

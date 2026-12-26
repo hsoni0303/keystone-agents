@@ -164,7 +164,8 @@ async def may_not_hold(script: Script, models: ModelProvider, model: str | None,
     """Why the answer's words may be untrue with other figures, as a model reads them; None: they hold."""
     said = "The answer:\n" + "\n".join(f"- {w}" for w in script.words())
     said += "\n\nThe tested ones:\n" + ("\n".join(f"- {t}" for t in script.tested()) or "(none)")
-    read = await reply(models, model, READING, said, Reading, person=person, effort="low", background=True)
+    read = await reply(models, model, READING, said, Reading, person=person, effort="low",
+                       priority="background")
     return f"new figures could make this untrue: {'; '.join(read.may_be_untrue[:MOST_TOLD])}" if read.may_be_untrue \
         else None
 

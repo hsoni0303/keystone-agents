@@ -14,7 +14,7 @@ from keystone.brief.config import OwnSection
 from keystone.brief.parts import Item, Part, in_line
 from keystone.core.connectors import Event
 from keystone.core.dates import day_and_month
-from keystone.core.display import DEFAULT_DISPLAY, Display
+from keystone.core.display import AS_OF, DEFAULT_DISPLAY, Display
 from keystone.core.errors import KeystoneError
 from keystone.core.plugins import build_impl, called
 from keystone.core.principal import Principal, public_thread
@@ -22,7 +22,7 @@ from keystone.core.results import utcnow
 from keystone.core.words import phrase
 from keystone.standing.comparing import Figures, baseline, is_new, moved, read_figures
 from keystone.storage.notices import SAID, Notice
-from keystone.verify.render import AS_OF, not_checked
+from keystone.verify.render import not_checked
 
 if TYPE_CHECKING:
     from keystone.agents import Keystone
@@ -45,6 +45,8 @@ class Look(NamedTuple):
     read: Mapping[str, Figures] = {}
     """What the answer of each section with `only_changed` rested on when they last had it."""
     display: Display = DEFAULT_DISPLAY
+    preferences: Mapping[str, Any] = {}
+    """What the person set, by name, the project's own settings too."""
 
 
 class Answered(NamedTuple):

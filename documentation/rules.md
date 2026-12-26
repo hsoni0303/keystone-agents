@@ -34,10 +34,19 @@ keystone's own tools (`calculate`, `recall`, `draft_request` and so on) can't be
 The person is still asked when:
 
 - **the run has read text from outside**: a web page, an attached file, the computer's screen, an error of a server you don't trust, or plain text from a tool of yours. That text could be what asks for the action. A tool of yours that returns data (JSON) doesn't count, unless you mark it `outside`.
-- **an agent asked the question**, as in a chat an agent opened. The task there is not the person's own words.
+- **an agent asked the question**, as in a chat an agent opened, or passed a message on to it while it was answered. The task there is not the person's own words.
 - **the project no longer lists the tool** under `may_allow`. That holds for rules made earlier too.
 
 A [standing agent](standing-agents.md) that works with nobody there never changes anything, whatever the rules say. A call the person wants to be asked about is refused in such a run.
+
+## Said in the chat
+
+"From now on always ask me before you send a reminder." With `approvals: {from_chat: true}` code hears that and acts at once, in this chat: the tool asks, whatever a rule allows. The client gets `keystone.rule.offered` (`id`, `tool`, `may`, `said`), and the person decides with a click whether it holds everywhere:
+
+- `POST /rules/{id}/keep` makes it one of their rules, in place of looser ones for the same tool.
+- `DELETE /rules/{id}` drops it.
+
+What is said can only make things stricter: "just do it" allows nothing. "Never …" asks in this chat, and the click makes it `never`. Code reads English sentences, looks only at tools that act, and passes over what the person quotes.
 
 ## Over HTTP
 
@@ -46,6 +55,7 @@ A [standing agent](standing-agents.md) that works with nobody there never change
 | `GET /rules` | the person's rules. `counts: false`: an `allow` the project no longer permits |
 | `GET /rules/actions` | the tools a rule can be about, their arguments, whether each waits now (`waits`), and what may be chosen (`may`) |
 | `POST /rules` | a rule: `tool`, `may`, and if wanted `where`. It replaces the rule for the same calls |
+| `POST /rules/{id}/keep` | a rule from the chat holds everywhere |
 | `DELETE /rules/{id}` | take it back |
 
 A call that ran because of a rule is announced to the client as `keystone.action.allowed`, with the tool and the rule, so that the app can show it.
@@ -57,6 +67,7 @@ A rule is read when a run starts or goes on. One made while a run works counts f
 | Setting | Default | What it does |
 |---|---|---|
 | `approvals.may_allow` | none | the tools a person may allow |
+| `approvals.from_chat` | `false` | offer stricter rules from what a person says |
 | `approvals.most` | 100 | rules a person may have |
 
 `features.approvals: false` switches off approvals altogether: the tools that need one are then not offered.

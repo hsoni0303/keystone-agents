@@ -17,6 +17,7 @@ one again (`AuthProvider.again`), else it waits for the person (`signed_out`).""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -35,6 +36,8 @@ from keystone.storage import QueuesHere, QueueStore
 log = logging.getLogger("keystone.server")
 PERSON = "person"
 SIGNED_OUT = "signed_out"
+BEGINS_S = 10.0
+"""How long a client that comes early waits for a question that was handed on to start."""
 
 
 @dataclass
@@ -48,6 +51,10 @@ class Queued:
     by_agent: bool = False
     """An agent asked it for them, in a thread it opened."""
     incognito: bool = False
+    depth: str | None = None
+    """The step of `depth:` it is worked on at."""
+    instead: str | None = None
+    """The id of a question that is answered anew, by this agent: the run that handed it on is ending."""
 
     @property
     def run_id(self) -> str:
@@ -110,15 +117,25 @@ class Queues:
             self._people[thread] = people
 
     async def add(self, thread: str, text: str, *, agent: str, thread_id: str, principal: Principal,
-                  by_agent: bool = False, incognito: bool = False, id: str | None = None) -> tuple[Queued, int]:
+                  by_agent: bool = False, incognito: bool = False, depth: str | None = None, id: str | None = None,
+                  release: bool = False, instead: str | None = None) -> tuple[Queued, int]:
         """Queue a question; it starts at once when nothing runs on the thread and nothing holds the queue. Returns it
         with its place in the queue, 0 when it has started. With an `id` of its own it is asked once, however often it
-        is added."""
-        item = Queued(id or new_id(), text, agent, thread_id, kept_person(principal), by_agent, incognito)
+        is added. `release`: it is the word that a queue waited for whose last run failed or was stopped.
+        `instead`: the question it takes the place of, before all that wait, whatever holds the queue."""
+        item = Queued(id or new_id(), text, agent, thread_id, kept_person(principal), by_agent, incognito, depth,
+                      instead)
         latest = await self.runs.latest(thread)
         async with self._held(thread) as queue:
-            if item.id not in {waiting.id for waiting in queue.items}:
+            if item.id in {waiting.id for waiting in queue.items}:
+                pass
+            elif instead is not None:
+                queue.items.insert(0, item)
+                self._people.setdefault(thread, {})[item.id] = principal
+            else:
                 self._append(thread, queue, item, principal, latest.outcome if latest else None)
+                if release and queue.paused != PERSON:
+                    queue.paused = None
         return item, await self._begun(thread, item)
 
     def _append(self, thread: str, queue: ThreadQueue, item: Queued, principal: Principal, before: str | None) -> None:
@@ -138,12 +155,21 @@ class Queues:
         """Whether a question waits there."""
         return bool(ThreadQueue.of(await self.store.read(thread)).items)
 
+    async def begins(self, thread: str, run_id: str) -> None:
+        """Wait while a question that was handed on is about to start as this run: its client follows it at once."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(BEGINS_S):
+                while any(item.instead is not None and item.run_id == run_id  # noqa: ASYNC110 - it may start elsewhere
+                          for item in ThreadQueue.of(await self.store.read(thread)).items):
+                    await asyncio.sleep(0.05)
+
     async def view(self, thread: str) -> dict[str, Any]:
         found = ThreadQueue.of(await self.store.read(thread))
         running = await self.runs.running(thread)
         return {"paused": found.paused is not None, "paused_because": found.paused,
                 "running": running.key[1] if running else None, "most": self.most,
-                "items": [item.public(n) for n, item in enumerate(found.items, start=1)],
+                "items": [item.public(n) for n, item in enumerate(
+                    (item for item in found.items if item.instead is None), start=1)],
                 "unread": [{k: letter[k] for k in ("id", "text", "why")} for letter in found.unread]}
 
     async def edit(self, thread: str, item_id: str, *, text: str | None = None, position: int | None = None) -> None:
@@ -193,13 +219,13 @@ class Queues:
         await self._started(thread, item_id)
         return run
 
-    async def ask_unread(self, thread: str, letter_id: str, *, thread_id: str, principal: Principal
-                         ) -> tuple[Queued, int]:
+    async def ask_unread(self, thread: str, letter_id: str, *, thread_id: str, principal: Principal,
+                         by_agent: bool = False) -> tuple[Queued, int]:
         """Queue a message nobody read as a question of its own."""
         latest = await self.runs.latest(thread)
         async with self._held(thread) as queue:
             letter = _letter(queue, letter_id)
-            item = Queued(new_id(), letter["text"], letter["agent"], thread_id, kept_person(principal))
+            item = Queued(new_id(), letter["text"], letter["agent"], thread_id, kept_person(principal), by_agent)
             self._append(thread, queue, item, principal, latest.outcome if latest else None)
             queue.unread.remove(letter)
         return item, await self._begun(thread, item)
@@ -213,7 +239,7 @@ class Queues:
         keeps its place."""
         while await self.runs.running(thread) is None:
             queue = ThreadQueue.of(await self.store.read(thread))
-            if queue.paused or not queue.items:
+            if not queue.items or (queue.paused and queue.items[0].instead is None):
                 return None
             item = queue.items[0]
             try:
@@ -253,6 +279,8 @@ class Queues:
         thread, outcome = run.key[0], run.outcome or "finished"
         async with self._held(thread) as queue:
             queue.unread += [_unread(letter, run.agent, outcome) for letter in run.unread]
+            if outcome != "finished":  # what it handed on is as little wanted as its own answer
+                queue.items = [item for item in queue.items if item.instead is None]
             if queue.items and outcome != "finished":
                 queue.paused = queue.paused or outcome
         await self.advance(thread)

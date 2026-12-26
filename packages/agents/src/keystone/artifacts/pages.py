@@ -68,14 +68,19 @@ def _head(csp: str, styles: str, title: str, lang: str) -> str:
             f"<title>{escape(title)}</title><style>{styles}</style>")
 
 
+def _day_and_night(color: str) -> str:
+    """A colour of the theme, lighter where the page is dark."""
+    return f"light-dark({color},color-mix(in oklab,{color},white 35%))"
+
+
 def _script(app: App) -> str:
     return _BEFORE_SCRIPT + app.script.replace("\r", "") + "\n});"
 
 
 def _around_data(app: App, csp: str) -> tuple[str, str]:
     """What stands in the frame before the data, and after it."""
-    colors = "".join(f"--c{n}:{color};" for n, color in enumerate(app.theme.palette, 1))
-    styles = f":root{{--accent:{app.theme.accent};{colors}}}\n{_part('inside.css')}\n{app.styles}"
+    colors = "".join(f"--c{n}:{_day_and_night(color)};" for n, color in enumerate(app.theme.palette, 1))
+    styles = f":root{{--accent:{_day_and_night(app.theme.accent)};{colors}}}\n{_part('inside.css')}\n{app.styles}"
     return (_head(csp, styles, app.title, app.lang) + '<script type="application/json" id="data">',
             f"</script><script>{_part('inside.js')}</script><script>{_script(app)}</script></head>"
             f"<body>{app.body}</body></html>")

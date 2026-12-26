@@ -4,6 +4,7 @@ text."""
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -35,6 +36,17 @@ def _folders() -> list[Path]:
     return [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".local/share/fonts", home / ".fonts"]
 
 
+WIDE = "\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef\\U00020000-\\U0003ffff"
+"""Chinese and Japanese characters: each as wide as it is high, and a line may end after most of them."""
+_WIDE = re.compile(f"[{WIDE}]")
+_PIECE = re.compile(f"\\s?(?:[{WIDE}]|[^\\s{WIDE}]+)[、。，．！？：；）」』】]*")
+
+
+def pieces(text: str) -> list[str]:
+    """The parts of a text between which a line may end, each with the space before it."""
+    return _PIECE.findall(" ".join(text.split()))
+
+
 @dataclass(frozen=True)
 class Font:
     """A registered font: names for ReportLab, its family for SVG and Office files."""
@@ -48,7 +60,10 @@ class Font:
         name = self.bold if bold else self.regular
         if scripts.is_joined(text) and scripts.can_be_set() and (path := file_of(name)):
             return scripts.width(text, path, size)
-        return float(pdfmetrics.stringWidth(text, name, size))
+        wide = [c for c in _WIDE.findall(text) if ord(c) not in self.characters]  # another font is taken for these
+        if wide:
+            text = "".join(c for c in text if c not in wide)
+        return float(pdfmetrics.stringWidth(text, name, size)) + len(wide) * size
 
     def missing(self, text: str) -> set[str]:
         return {c for c in text if ord(c) not in self.characters and not c.isspace()}
@@ -63,16 +78,16 @@ class Font:
 
     def lines(self, text: str, size: float, width: float, most: int, *, bold: bool = False) -> list[str]:
         """The text in lines no wider than `width`; what is over `most` lines is cut."""
-        words, lines = text.split(), [""]
+        words, lines = pieces(text), [""]
         for at, word in enumerate(words):
-            longer = f"{lines[-1]} {word}".strip()
+            longer = f"{lines[-1]}{word}".strip()
             if not lines[-1] or self.width(longer, size, bold=bold) <= width:
                 lines[-1] = longer
             elif len(lines) == most:
-                lines[-1] = f"{lines[-1]} {' '.join(words[at:])}"
+                lines[-1] = f"{lines[-1]}{''.join(words[at:])}"
                 break
             else:
-                lines.append(word)
+                lines.append(word.strip())
         return [self.cut(line, size, width, bold=bold) for line in lines if line]
 
 

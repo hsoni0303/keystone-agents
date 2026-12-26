@@ -22,6 +22,8 @@ from keystone.core.words import phrase
 REMOVED = phrase("[address removed]")
 OWN_WORK = frozenset({"terminal", *get_args(FileTool)})
 """Tools that bring back what the agent may have put together itself: the output of its commands, its own files."""
+BROWSER = frozenset({"browser_open", "browser_look", "browser_act"})
+"""Tools that show a page as it stands open: its address is where the browser is, whoever typed it."""
 
 _DESTINATION = r"[ \t]*\n?[ \t]*(?P<to><[^>\n]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)"
 _DEFINITION = re.compile(rf"^(?P<lead>[ \t>*+-]*)\[(?P<name>[^\]\n]+)\]:{_DESTINATION}[^\n]*$", re.MULTILINE)
@@ -33,6 +35,8 @@ _LOADS = re.compile(r"\b(?:src\w*|href|data|poster|action|formaction|background|
                     r"style|iframe|object|embed|link|meta|base|form|svg|math)\b", re.IGNORECASE)
 _BARE = re.compile(r"(?:\b(?:https?|ftp|wss?|file)\s?:[/\\]{1,}|\b(?:javascript|data|vbscript):(?=\S)|\bwww\.)"
                    r"[^\s<>\"'`|]+", re.IGNORECASE)
+_PAGE = re.compile(r"#page=\d+$")
+"""The page of a PDF, which code adds to an address that was given."""
 _AFTER = ".,;:!?*_~'\""
 
 
@@ -68,24 +72,29 @@ class GivenAddresses:
         if (pack := ctx.pack) is not None:
             self.said += [*pack.prompts.values(), *pack.definitions.values()]
         self._held: list[tuple[list[str], list[str]]] | None = None
+        self._opened: set[str | None] = set()
 
     def held(self) -> list[tuple[list[str], list[str]]]:
         """Every held result's text, beside the text of its own arguments. What an agent wrote and read back is none:
         it could carry anything out in an address put together from pieces."""
         if self._held is None:
             found = [r for r in Results(self.ctx.store).all() if r.is_source and r.source not in OWN_WORK]
+            self._opened = {r.value.get("url") for r in found if r.source in BROWSER and isinstance(r.value, dict)}
             self._held = [(list(strings(r.value)), list(strings(r.args))) for r in found]
         return self._held
 
     def __contains__(self, url: object) -> bool:
-        """A result whose own arguments contain the address only repeats what the model typed, so it doesn't count."""
+        """A result whose own arguments contain the address only repeats what the model typed, so it doesn't count.
+        The address of a page that stands open in the browser does: the source of what was read there."""
         if not isinstance(url, str) or not url:
             return False
         bare = url.split("://", 1)[-1].rstrip("/")
         if on_site(url if "://" in url else f"https://{url}", self.sites) or any(bare in text for text in self.said):
             return True
-        return any((url in text or text == url.rstrip("/")) for value, args in self.held()
-                   if not any(bare in a for a in args) for text in value)
+        held = self.held()
+        return url in self._opened or any(
+            (url in text or text == url.rstrip("/")) for value, args in held
+            if not any(bare in a for a in args) for text in value)
 
     def found(self, asked: str) -> str:
         """The address to open, from a reference or as written; refused when nobody gave it."""
@@ -119,7 +128,7 @@ def safe_text(text: str, given: GivenAddresses) -> tuple[str, list[str]]:
 
     def allowed(address: str) -> bool:
         plain = re.sub(r"\s", "", html.unescape(address.strip().strip("<>")))
-        return plain.startswith("#") or plain in given
+        return plain.startswith("#") or plain in given or _PAGE.sub("", plain) in given
 
     def definition(m: re.Match[str]) -> str:
         if not re.search(r"[:/\\.]", html.unescape(m["to"])) or allowed(m["to"]):

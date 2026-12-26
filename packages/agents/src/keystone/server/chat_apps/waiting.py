@@ -8,12 +8,14 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from keystone.chat_apps import ChatAppsConfig, Choice
+from keystone.core.principal import public_thread
 from keystone.core.question import actions_of
 from keystone.server.chat_state import public_chat
 
 if TYPE_CHECKING:
     from keystone.agents import Keystone
 
+LONGEST_DATA = 64
 LONGEST_BUTTON = 40
 """An option longer than this stands in the text, and its button has its number."""
 
@@ -26,7 +28,8 @@ class Waits:
         about: dict[str, Any] = value if isinstance(value, dict) else {"question": str(value)}
         self.id, self.words = waiting["id"], config.words
         self.key = hashlib.sha256(f"{thread} {self.id}".encode()).hexdigest()[:16]
-        """What a button knows of the question it answers."""
+        """What a button knows of the question it answers, beside its chat: the person may be in another by then."""
+        self.chat = public_thread(thread)
         self.actions = actions_of(value)
         self.elsewhere = bool(self.actions) and not config.approvals
         self.question = str(about.get("question") or json.dumps(about, ensure_ascii=False, default=str))
@@ -39,7 +42,11 @@ class Waits:
         if self.elsewhere:
             return self.words.waits_elsewhere, []
         text, buttons = self._approval() if self.actions else self._question()
-        return text, [Choice(says, f"w:{self.key}:{chosen}") for chosen, says in buttons.items()]
+        return text, [Choice(says, self._data(chosen)) for chosen, says in buttons.items()]
+
+    def _data(self, chosen: str) -> str:
+        short = f"w:{self.key}:{chosen}"
+        return whole if len((whole := f"{short}:{self.chat}").encode()) <= LONGEST_DATA else short
 
     def pressed(self, chosen: str) -> tuple[Any, str]:
         """The answer a button gives, and what is said to it. None: it gives none."""

@@ -142,8 +142,10 @@ def _free(connectors: Connectors) -> BaseTool:
                     description="Times at which the person, and others whose calendars they may see, are free to meet.")
 
 
-def _slot(ctx: RunContext, slot: str | None, day: str | None, at: str | None, minutes: int | None) -> Span | None:
-    """When it is: a free time that was found, or the day and time the person said. None when nothing was given."""
+def _slot(ctx: RunContext, slot: str | None, day: str | None, at: str | None, minutes: int | None,
+          before: Span | None = None) -> Span | None:
+    """When it is: a free time that was found, or the day and time the person said; what isn't given is as `before`.
+    None when nothing was given."""
     if slot is not None:
         found = resolve(slot, ctx.results)
         value = found.value if found is not None else None
@@ -155,13 +157,15 @@ def _slot(ctx: RunContext, slot: str | None, day: str | None, at: str | None, mi
         except ValueError as exc:  # what stands there may be somebody else's words, so it isn't repeated
             raise ConnectorError(f"'{slot}' holds no time that can be read", fix="give `day` and `at` instead") from exc
     if day is None and at is None:
-        return None
+        return (before[0], before[0] + timedelta(minutes=minutes)) if before and minutes else before
     if day is None or at is None:
         raise ConnectorError("give `day` and `at` together, or a free time in `slot`")
     first, end = span(ctx, day, ahead=True)
     if end - first > timedelta(hours=25):
         raise ConnectorError(f"'{day}' is more than a day")
     start = datetime.combine(first.date(), time_of(at), first.tzinfo)
+    if minutes is None and before is not None:
+        return start, start + (before[1] - before[0])
     return start, start + timedelta(minutes=minutes or MINUTES)
 
 
@@ -195,7 +199,7 @@ def _draft(connectors: Connectors) -> BaseTool:
             own = await connectors.offering(ctx.principal, "calendar", account)
             connection = await connectors.accounts.get(earlier.owner, earlier.connection) if earlier else own[0]
             connectors.can_send(connection)
-            when = _slot(ctx, slot, day, at, minutes) or ((before.start, before.end) if before else None)
+            when = _slot(ctx, slot, day, at, minutes, (before.start, before.end) if before else None)
             if when is None or not (title or before):
                 raise ConnectorError("an event needs a title and a time")
             if when[0] < utcnow():

@@ -66,10 +66,11 @@ class WordedSpec(ArtifactSpec):
     caveats: list[str] = Field(default_factory=list, description="what a reader must know about the data")
 
 
-def file_name(title: str, ending: str) -> str:
-    """A file name from a title: its words, no marks a file system or a shell would read."""
+def file_name(title: str, ending: str, number: int | None = None) -> str:
+    """A file name from a title: its words, no marks a file system or a shell would read. `number`: which of several
+    with this title."""
     words = re.sub(r"[^\w]+", "-", title).strip("-_").lower()[:60].strip("-_")
-    return f"{words or 'file'}.{ending}"
+    return f"{words or 'file'}{'' if number is None else f'-{number}'}.{ending}"
 
 
 class ArtifactKind:
@@ -99,7 +100,7 @@ ARTIFACT_KINDS: Registry[type[ArtifactKind]] = registry("artifact kinds")
 def checked_with(spec: ArtifactSpec, ctx: CheckContext) -> Material:
     """What a draft is checked with: all that its writer holds."""
     return Material(ctx.results, ctx.display, ctx.pack.labels if ctx.pack else None,
-                    typed=lambda text: typed_in(text, ctx.held(spec)))
+                    typed=lambda text: typed_in(text, ctx.held(spec)), asked=ctx.asked)
 
 
 @check("artifact", "report")

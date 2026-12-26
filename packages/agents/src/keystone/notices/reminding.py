@@ -99,7 +99,7 @@ class Reminders:
             if there is not None and there.at is not None and there.at <= now and not reminded:
                 return there.at, data
             first = min(w.ready(zone) for w in left.values()) - timedelta(seconds=1)
-            return plan.next(max(now, first), self.calendar.weekend), data
+            return self.calendar.next(plan, max(now, first)), data
 
         return planned
 

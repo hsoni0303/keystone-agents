@@ -12,6 +12,8 @@ back in one list for each phase, which is queried, ranked and cited as any other
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,7 +22,7 @@ from langgraph.errors import GraphBubbleUp
 
 from keystone.agents.frame import reserve_call_id
 from keystone.agents.handover import reads
-from keystone.agents.members import CallOutcome, Team, call_member
+from keystone.agents.members import CallOutcome, Team, call_member, stoppable
 from keystone.agents.phases import (
     AT_ONCE,
     CALL,
@@ -33,6 +35,7 @@ from keystone.agents.phases import (
     check_phases,
     figure_of,
     handing_in,
+    label_of,
     rows_of,
     with_phases,
 )
@@ -42,16 +45,16 @@ from keystone.core.errors import KeystoneError
 from keystone.core.hashing import fingerprint
 from keystone.core.holding import hold, refused, view_of
 from keystone.core.ids import ResultKind, register_kind
-from keystone.core.question import DONT, GO_ON, agreed
+from keystone.core.question import DONT, GO_ON, agreed, without_yes
 from keystone.core.references import BRACED, find_all, held_for, resolve
 from keystone.core.render import render
 from keystone.core.results import Result, Results
 from keystone.core.run import RunContext, current
 from keystone.core.specdoc import spec_hash
 from keystone.core.specs import AgentSpec, OrchestratorSpec
-from keystone.core.state import SPENT_UP
-from keystone.core.tooling import Runtime, own_tool, parse_fields
-from keystone.core.units import comparable, kind_of
+from keystone.core.state import SPENT_UP, person_words
+from keystone.core.tooling import Runtime, messages_of, own_tool, parse_fields
+from keystone.core.units import kind_of
 from keystone.core.words import phrase
 from keystone.core.workflow import WorkflowSettings
 from keystone.tools.rows import UNIT, Table, key_of
@@ -59,7 +62,8 @@ from keystone.verify.render import qualify_data
 
 NAME = "run_phases"
 DONE, FAILED, NOT_RUN = "done", "failed", "not_run"
-CAVEATS = 8
+CAVEATS = 3
+"""Of what the members remark on their pieces: an answer carries each, and a dozen would bury what it says."""
 ASKS = phrase("{title}: this takes up to {pieces} pieces of work. Go on?")
 NO_FIELDS = "it ended without handing in the fields"
 
@@ -82,6 +86,12 @@ class Piece:
     values: dict[str, tuple[Any, str | None]] = field(default_factory=dict)
     refs: list[str] = field(default_factory=list)
     caveats: list[str] = field(default_factory=list)
+    nr: int = 0
+    """Its place in the phase, from 1."""
+
+    @property
+    def label(self) -> str:
+        return label_of(self.row)
 
     def kept(self) -> dict[str, Any]:
         return {"call": self.call, "values": {k: list(v) for k, v in self.values.items()}, "refs": self.refs,
@@ -131,7 +141,7 @@ async def call_apart(ctx: RunContext, team: Team, parent: OrchestratorSpec, memb
     at_once: set[str] = ctx.services.setdefault(AT_ONCE, set())
     at_once.add(full)
     try:
-        return await call_member(ctx, team, parent, member, need, call_id, apart=True)
+        return await stoppable(ctx, call_id, member, call_member(ctx, team, parent, member, need, call_id, apart=True))
     except GraphBubbleUp:
         return CallOutcome(call_id, member, "failed", error=NEEDS_APPROVAL)
     finally:
@@ -146,6 +156,10 @@ class Work:
     team: Team
     parent: OrchestratorSpec
     asked: Phases
+    most: int
+    """Pieces the question may take."""
+    begun: int = 0
+    """Those at work now."""
     held: dict[str, str] = field(default_factory=dict)
     """The result each phase has become."""
     seen: list[str] = field(default_factory=list)
@@ -169,6 +183,17 @@ class Work:
             self.ctx.emit("workflow.ended", title=self.asked.title, results=dict(self.held))
         return "\n\n".join(self.seen), {"result_ids": list(self.held.values())}
 
+    def done_before(self) -> int:
+        """Pieces of phases over a list that is there already which an earlier call has finished."""
+        done, later = 0, {p.id for p in self.asked.phases}
+        for phase in self.asked.phases:
+            if phase.gives and phase.each and phase.each not in later:
+                with suppress(KeystoneError):
+                    own = spec_hash(handing_in(self.team.spec(phase.member), phase.gives, alone=True))
+                    done += sum(p.key in self.pieces_kept for p in self._pieces(
+                        phase, rows_of(phase, self.ctx.results, {}), own))
+        return done
+
     async def _phase(self, phase: Phase) -> bool:
         """Whether the phases after it can go on."""
         try:
@@ -176,9 +201,10 @@ class Work:
         except KeystoneError as exc:
             self.seen.append(f"Phase {phase.id} could not begin: {exc}")
             return False
-        own = handing_in(self.team.spec(phase.member), phase.gives)
+        own = handing_in(self.team.spec(phase.member), phase.gives, alone=True)
         pieces = self._pieces(phase, data, spec_hash(own))
-        self.ctx.emit("workflow.phase_started", id=phase.id, member=phase.member, pieces=len(pieces))
+        self.ctx.emit("workflow.phase_started", id=phase.id, member=phase.member, pieces=len(pieces),
+                      labels=[p.label for p in pieces])
         reports: list[CallOutcome] = []
         try:
             await self._all(phase, pieces, PhaseTeam(self.team, own), reports)
@@ -197,7 +223,10 @@ class Work:
         source = held_for(self.held.get(phase.each, phase.each), self.ctx.results) if phase.each else None
         rid = self.ctx.results.new_id("item") if phase.each else ""
         need = with_phases(phase.need, self.held)
-        return [self._piece(need, row, data, source, rid, member) for row in data.rows]
+        pieces = [self._piece(need, row, data, source, rid, member) for row in data.rows]
+        for nr, piece in enumerate(pieces, 1):
+            piece.nr = nr
+        return pieces
 
     def _piece(self, need: str, row: dict[str, Any], data: Table, source: Result | None, rid: str,
                member: str) -> Piece:
@@ -240,10 +269,17 @@ class Work:
             for piece in waiting:
                 if phase.gives and (kept := self.pieces_kept.get(piece.key)) is not None:
                     piece.take(kept)
+                    self._told(phase, piece)
                 elif why := used_up(self.ctx):
                     piece.problem = why
+                elif len(self.pieces_kept) + self.begun >= self.most:
+                    piece.problem = f"a question may take {self.most} pieces"
                 else:
-                    await self._one(phase, piece, team, reports)
+                    self.begun += 1
+                    try:
+                        await self._one(phase, piece, team, reports)
+                    finally:
+                        self.begun -= 1
 
         async with asyncio.TaskGroup() as group:
             for _ in range(beside):
@@ -252,16 +288,23 @@ class Work:
     async def _one(self, phase: Phase, piece: Piece, team: Team, reports: list[CallOutcome]) -> None:
         ctx = self.ctx
         piece.call = reserve_call_id(ctx, call_prefixes(self.parent)[phase.member])
+        ctx.emit("workflow.piece_started", phase=phase.id, nr=piece.nr, label=piece.label,
+                 call_id=ctx.frame.under(piece.call))
         need = piece.need
         if piece.item is not None:
             need += self._given(piece.item, ctx.results.child(piece.call), need)
         outcome = await call_apart(ctx, team, self.parent, phase.member, need, piece.call)
         reports.append(outcome)
         self._read(phase, piece, outcome)
+        self._told(phase, piece)
         if piece.status == DONE and phase.gives:
             self.pieces_kept[piece.key] = piece.kept()
             if ctx.keeper is not None:
                 await ctx.keeper.save()
+
+    def _told(self, phase: Phase, piece: Piece) -> None:
+        self.ctx.emit("workflow.piece_ended", phase=phase.id, nr=piece.nr, status=piece.status, problem=piece.problem,
+                      call_id=self.ctx.frame.under(piece.call or ""))
 
     def _given(self, item: Result, child: Results, need: str) -> str:
         """Hold the row for the member, and how each reference to it reads."""
@@ -286,13 +329,11 @@ class Work:
         for give in phase.gives:
             value = qualify_data(report.get(give.name), outcome.call_id)
             if isinstance(value, str) and give.kind == "figure":
-                found = figure_of(value, self.ctx.results, self.ctx.display)
-                if not isinstance(found, str) and not comparable(found[1], give.unit or found[1]):
-                    found = f"it is in {found[1]}, not in {give.unit}"
+                found = figure_of(value, self.ctx.results, self.ctx.display, give.unit, outcome.call_id)
                 if isinstance(found, str):
                     flags.append(f"{give.name}: {found}")
                     continue
-                piece.refs += find_all(value)
+                piece.refs += [found[2]] if found[2] else []
                 plain = give.unit is not None and kind_of(found[1]) == "number"
                 piece.values[give.name] = (found[0], give.unit if plain else found[1])
             elif isinstance(value, str):
@@ -318,7 +359,11 @@ class Work:
         more = [f"and {len(caveats) - CAVEATS} more of the members' caveats"] if len(caveats) > CAVEATS else []
         each = self.held.get(phase.each or "")
         listed = f"{{{each}.rows}}" if each else phase.each
-        result = hold(self.ctx, {"rows": rows}, kind="phase", source=NAME, units=units, lists={"rows": data.info},
+        yes_no = {give.name: [row.get(give.name) for row in rows] for give in phase.gives}
+        found = {name: {"yes": said.count(True), "no": said.count(False)} for name, said in yes_no.items()
+                 if any(isinstance(one, bool) for one in said)}
+        value = {"rows": rows, **({"counts": found} if found else {})}
+        result = hold(self.ctx, value, kind="phase", source=NAME, units=units, lists={"rows": data.info},
                       args={"title": self.asked.title, "phase": phase.id, "member": phase.member,
                             "need": with_phases(phase.need, self.held), "each": listed},
                       caveats=[*data.caveats, *caveats[:CAVEATS], *more],
@@ -328,10 +373,25 @@ class Work:
         counts = _counts(pieces)
         note = f"phase {phase.id}: {counts['done']} of {counts['pieces']} pieces done"
         if counts["failed"] or counts["not_run"]:
-            why = next(p.problem for p in pieces if p.problem)
+            why = next((p.problem for p in pieces if p.problem), "the work was stopped")
             note += (f"; {counts['failed']} failed, {counts['not_run']} not run, such as: {why}. Ask for the same "
                      "again to do only those")
         self.seen.append(view_of(self.ctx, result, note)[0])
+
+
+def named_by_person(ctx: RunContext, asked: Phases, messages: Sequence[Any]) -> str | None:
+    """Hold the things the person named as the lists their phases go through; or say which one they did not name."""
+    said = " ".join(" ".join(person_words(ctx, messages)).split()).casefold()
+    for phase in asked.phases:
+        if unsaid := [i for i in phase.items if " ".join(i.split()).casefold() not in said]:
+            return f"{phase.id}: the person did not name '{unsaid[0]}'. Use a held list in `each`"
+    for phase in asked.phases:
+        if phase.items:
+            rows = [{"name": item} for item in dict.fromkeys(phase.items)]
+            data = {"rows": rows}
+            phase.each = f"{hold(ctx, data, kind='phase', source=NAME, args={'items': len(rows)}).id}.rows"
+            phase.items = []
+    return None
 
 
 def _counts(pieces: list[Piece]) -> dict[str, int]:
@@ -340,11 +400,15 @@ def _counts(pieces: list[Piece]) -> dict[str, int]:
             "not_run": said.count(NOT_RUN)}
 
 
-def _too_many(ctx: RunContext, rules: WorkflowSettings, asked: Phases, most: dict[str, int]) -> str | None:
-    """Why this many pieces are not begun; the person is asked about more than `ask_above`."""
-    total, before = sum(most.values()), len(ctx.service(PIECES, {}))
+def _too_many(ctx: RunContext, rules: WorkflowSettings, work: Work, most: dict[str, int]) -> str | None:
+    """Why this many pieces are not begun; the person is asked about more than `ask_above`. What an earlier call has
+    finished is not done again. Of a phase that builds on another nobody knows yet what that is, so it is counted when
+    its pieces begin."""
+    asked, before = work.asked, len(work.pieces_kept)
+    total = sum(most.values()) - work.done_before()
+    first = total - sum(most[p.id] for p in asked.phases if p.each in most)
     each = ", ".join(f"{phase} {n}" for phase, n in most.items())
-    if total + before > rules.pieces:
+    if (total if not before else first + before) > rules.pieces:
         return (f"Not begun: it may take {total} pieces ({each}), and a question may take {rules.pieces}"
                 + (f", of which {before} are done" if before else "") + ". Work on fewer rows (`where`), or say in the "
                 "answer what is left out.")
@@ -355,7 +419,7 @@ def _too_many(ctx: RunContext, rules: WorkflowSettings, asked: Phases, most: dic
                 f"{rules.ask_above}. Work on fewer rows (`where`), and say what is left out.")
     yes, said = agreed(ctx, ctx.display.say(ASKS, title=asked.title, pieces=total), GO_ON, DONT,
                        about={"pieces": dict(most)})
-    return None if yes else f"Not begun: the person was asked about {total} pieces and said: {said}"
+    return None if yes else f"Not begun: the person was asked about {total} pieces. {without_yes(said, DONT)}"
 
 
 def phases_tool(parent: OrchestratorSpec, team: Team, rules: WorkflowSettings) -> BaseTool:
@@ -364,12 +428,15 @@ def phases_tool(parent: OrchestratorSpec, team: Team, rules: WorkflowSettings) -
         asked = parse_fields(Phases, fields)
         if isinstance(asked, str):
             return refused(asked)
+        if unsaid := named_by_person(ctx, asked, messages_of(runtime)):
+            return refused(f"Not begun: {unsaid}")
         found = check_phases(asked, {m.name: team.spec(m.name) for m in parent.member_refs()}, ctx.results)
         if found.problems:
             return refused("Not begun, nothing was run:\n" + "\n".join(f"- {p}" for p in found.problems))
-        if why := _too_many(ctx, rules, asked, found.most):
+        work = Work(ctx, team, parent, asked, rules.pieces)
+        if why := _too_many(ctx, rules, work, found.most):
             return refused(why)
-        return await Work(ctx, team, parent, asked).run()
+        return await work.run()
 
     return own_tool(run_phases, schema=Phases, holds=True, description=(
         "The same work for each of many things, such as every row of a list: say once what is needed, in one or more "

@@ -26,6 +26,8 @@ CLOSED = 1008
 
 class Hand(BaseModel):
     to: Literal["person", "agent"]
+    show: str | None = Field(default=None, pattern=r"^https?://", max_length=2_000, description=(
+        "for the person: a page to have open when they take it"))
 
 
 class Secret(BaseModel):
@@ -35,7 +37,8 @@ class Secret(BaseModel):
 
 
 def _state(computer: Computer | None) -> dict[str, Any]:
-    return {"running": bool(computer and computer.running), "hand": computer.hand if computer else "agent"}
+    return {"running": bool(computer and computer.running), "hand": computer.hand if computer else "agent",
+            "shows": bool(computer and computer.shows)}
 
 
 def _chat(person: Principal, thread_id: str | None) -> str | None:
@@ -56,7 +59,8 @@ def computer_routes(app: FastAPI, keystone: Keystone) -> None:
 
     @app.get("/computer")
     async def state(person: Owner, thread_id: str | None = None) -> dict[str, Any]:
-        """Whether it runs, and who has it in hand. `thread_id` matters where each chat has its own."""
+        """Whether it runs, who has it in hand, and whether its screen shows anything. `thread_id` matters where each
+        chat has its own."""
         return _state(computers.of(person, _chat(person, thread_id)))
 
     @app.post("/computer/hand")
@@ -64,7 +68,9 @@ def computer_routes(app: FastAPI, keystone: Keystone) -> None:
         """Take it over, or give it back; it is switched on if need be. A run that waits for it goes on when its
         question is answered."""
         found = await computers.ready(person, _chat(person, thread_id))
-        found.hand = to.to
+        await found.give(to.to)
+        if to.show and to.to == "person":
+            await found.ask("open", url=to.show, for_person=True)
         return _state(found)
 
     @app.post("/computer/secret", status_code=204)
@@ -86,7 +92,7 @@ def _screen_routes(app: FastAPI, computers: Computers) -> None:
     @app.get("/computer/screen")
     async def screen(person: Owner, thread_id: str | None = None) -> Response:
         """The screen as it is now, a picture."""
-        found = await _theirs(computers, person, thread_id).ask("screen")
+        found = await _theirs(computers, person, thread_id).ask("screen", for_person=True)
         return Response(base64.b64decode(found["picture"]), media_type="image/jpeg",
                         headers={"Cache-Control": "no-store"})
 

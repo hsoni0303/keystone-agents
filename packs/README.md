@@ -61,6 +61,7 @@ my_pack/
 ├── labels.yaml        display names for agents and table columns
 ├── data_rules.yaml    master lists: codes and their names
 ├── requests.yaml      what agents may draft for a person to send, and who approves it
+├── words.yaml         how your people's language says that something was done, or asks for longer work
 └── figures.yaml       numbers that may be typed, and how close a checked total must be
 ```
 
@@ -310,6 +311,22 @@ English words only.
 
 Years (1900–2100), dates, list numbering and numbers inside quoted names are never treated as typed figures, with
 or without this file.
+
+### `words.yaml`
+
+keystone reads two things out of sentences, and has the English for them: that an answer says something was done
+("I've started it"), and that a question asks for longer work ("analyse …"). Add your languages as regular
+expressions; case makes no difference, and all languages hold at once.
+
+```yaml
+de:
+  does:                         # by what a tool does: starts, arranges, remembers, changes, or a word of your own
+    starts: ["\\bich habe\\b.*\\bgestartet\\b"]
+  longer: ["^analysiere\\b", "\\bausführlich\\b"]
+  at_once: ["\\bkurz\\b"]         # takes `longer` back
+```
+
+What they are for: [One assistant that hands work on](../documentation/assistant.md).
 
 ### `requests.yaml`
 

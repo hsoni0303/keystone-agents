@@ -4,7 +4,7 @@ model's fields with the tool runtime injected (the runtime is never shown to the
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Annotated, Any, Literal, TypeVar
 
 from langchain.tools import ToolRuntime
@@ -89,12 +89,32 @@ class ToolMeta(Strict):
     outside: bool = Field(default=False, description="returns what people outside wrote (mail, issues, files): shown "
                                                      "fenced, and named when an action waits for approval")
     needs_person: bool = Field(default=False, description="only for a run whose person is there")
+    lasting: bool = Field(default=False, description="needs no approval, but what it does stays after the run (a note, "
+                                                     "a click on a page): a try run only writes it down")
     slow: bool = Field(default=False, description="takes long: the agent goes on meanwhile")
     repeatable: bool = Field(default=False, description="a write that happens once however often it is made with the "
                                                         "same `call_key`: one that a crash cut short is made again")
+    polled: bool = Field(default=False, description="asked again and again until its answer changes, such as the state "
+                                                    "of a job: the same call with the same answer is no mistake")
+    check: Callable[..., Awaitable[bool | None]] | None = Field(default=None, description=(
+        "`async (args, said) -> bool | None` of a tool that acts: reads back whether it worked; None: it can't tell"))
+    long: bool | dict[str, list[Any]] = Field(default=False, description=(
+        "takes minutes by its nature; `{kind: [slides]}`: with one of these values of an argument. The person's "
+        "assistant doesn't use it in its own chat where `channels.long_work` is `send_on`"))
+    does: str | None = Field(default=None, description=(
+        "what is done once it worked: `starts`, `arranges`, `remembers`, `changes`, or a word of your own that the "
+        "pack's words.yaml has the sentences for. An answer that says so without it goes back (the check `done`)"))
     checks_arguments: bool = Field(default=False, description="says itself what is wrong with its arguments")
+    as_of: str | None = Field(default=None, description=(
+        "the field with the time the figures are from, such as `period.end` or `rows.day` (default: when it was read)"))
+    origin: str | None = Field(default=None, description="who publishes what it returns, as a reader knows them")
     units: dict[str, str] = Field(default_factory=dict)
     meanings: dict[str, str] = Field(default_factory=dict)
+
+
+def takes_long(tool: BaseTool, args: Mapping[str, Any]) -> bool:
+    long = meta_of(tool).long
+    return any(args.get(name) in values for name, values in long.items()) if isinstance(long, dict) else long
 
 
 def meta_of(tool: BaseTool) -> ToolMeta:
@@ -146,7 +166,7 @@ def with_meta(tool: BaseTool, meta: ToolMeta | dict[str, Any] | None = None, **f
     if merged.risk == "destructive":
         raise ConfigError(f"tool '{tool.name}' is destructive; destructive operations never become tools",
                           fix="offer a draft_request for it instead, approved outside the run")
-    if merged.risk == "write" and merged.approval != "required":
+    if (merged.risk == "write" or merged.kind == "action") and merged.approval != "required":
         merged = merged.model_copy(update={"approval": "required"})
     tool.metadata = {**(tool.metadata or {}), META_KEY: merged}
     return tool

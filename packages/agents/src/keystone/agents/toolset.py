@@ -26,11 +26,14 @@ from keystone.rag import KNOWLEDGE_TOOLS, read_document_tool, readable, search_d
 from keystone.rag.reading import NAME as READ_DOCUMENT
 from keystone.rag.tool import NAME as SEARCH_DOCS
 from keystone.tools import (
+    BRIEF_TOOLS,
     CALENDAR_TOOLS,
     CHANNEL_TOOLS,
     FILE_TOOLS,
+    FOLDER_TOOLS,
     MAIL_TOOLS,
     NOTE_TOOLS,
+    OWN_AGENT_TOOLS,
     REQUEST_TOOLS,
     SKILL_TOOLS,
     STANDING_TOOLS,
@@ -51,7 +54,9 @@ if TYPE_CHECKING:
 SWITCHED: dict[str, frozenset[str]] = {
     "web": WEB_TOOLS, "files": FILE_TOOLS, "sandbox": CODE_TOOLS, "artifacts": ARTIFACT_TOOLS, "rag": KNOWLEDGE_TOOLS,
     "requests": REQUEST_TOOLS, "standing": STANDING_TOOLS | {WATCH_MAIL}, "channels": CHANNEL_TOOLS,
-    "todos": TODO_TOOLS, "notes": NOTE_TOOLS, "skills": SKILL_TOOLS, "mail": MAIL_TOOLS, "calendar": CALENDAR_TOOLS,
+    "todos": TODO_TOOLS, "folder": FOLDER_TOOLS, "notes": NOTE_TOOLS, "brief": BRIEF_TOOLS,
+    "own_agents": OWN_AGENT_TOOLS,
+    "skills": SKILL_TOOLS, "mail": MAIL_TOOLS, "calendar": CALENDAR_TOOLS,
     "calculate": frozenset({"calculate"})}
 """Each feature's tools, which its switch takes away. An agent may name every one of them; those of a feature the
 project has not set up are left out."""

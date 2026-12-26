@@ -57,6 +57,11 @@ class Tidied(BaseModel):
     drop: list[Over] = Field(default_factory=list, description="lines that no longer hold")
 
 
+class Instead(BaseModel):
+    line: int | None = Field(default=None, description=(
+        "the number of the one line that can't hold beside the new one; null when they can all hold"))
+
+
 T = TypeVar("T", bound=BaseModel)
 
 
@@ -127,6 +132,22 @@ A line is one short sentence that stands on its own, in the person's language an
 user" or "the person". At most {most} characters."""
 
 
+INSTEAD = """An assistant keeps short lines about one person. A new line comes in. Say which of the lines there are \
+can't be followed together with the new one, because it says the opposite about the same thing: "Wants short answers" \
+and "Wants long answers from now on". The new line then takes its place.
+
+- A line about something else stays, and so does one that only adds to it: "Wants short answers" and "Wants a table \
+first" both hold.
+- When you are not sure, it is null."""
+
+
+async def contradicting(models: ModelProvider, model: str | None, lines: Sequence[str], new: str,
+                        person: str) -> int | None:
+    """Which of the lines the new one takes the place of, by its place among them."""
+    asked = "The lines:\n" + "\n".join(f"[{i}] {line}" for i, line in enumerate(lines)) + f"\n\nThe new line:\n{new}"
+    return (await reply(models, model, INSTEAD, asked, Instead, person=person, effort="low")).line
+
+
 async def written(models: ModelProvider, model: str | None, form: type[T], *, how: str,
                   parts: Mapping[str, PartConfig], longest: int, lines: Sequence[Written], removed: Sequence[str],
                   said: str, person: str, waiting: bool) -> T:
@@ -144,4 +165,4 @@ async def written(models: ModelProvider, model: str | None, form: type[T], *, ho
         "The profile as it stands:\n" + ("\n".join(now) or "(empty: they are new)"),
         "Lines they removed:\n" + ("\n".join(f"- {r}" for r in removed) or "(none)"), said])
     return await reply(models, model, how.format(parts=about, most=longest), asked, form, person=person, effort="low",
-                       background=not waiting)
+                       priority="interactive" if waiting else "background")

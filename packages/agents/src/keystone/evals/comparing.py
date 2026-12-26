@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from fractions import Fraction
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from keystone.evals.results import CaseAbout, Results
 from keystone.evals.stats import cases_needed, difference_interval, ratio, sign_flip
@@ -101,11 +101,21 @@ def compare(a: Results, b: Results, *, names: tuple[str, str] | None = None) -> 
         left_out=sorted(({c.id for c in a.cases} | {c.id for c in b.cases}) - ids))
 
 
+class Measured(BaseModel):
+    """What share of some cases passed, before a change and after it."""
+
+    cases: int
+    before: float
+    after: float
+
+
 class Decision(BaseModel):
     """Whether a change is taken over. It never names a held-out case: whoever made the change may read it."""
 
     verdict: Literal["accepted", "refused", "unclear"]
     why: list[str]
+    measured: dict[Literal["train", "held_out"], Measured] = Field(default_factory=dict)
+    """The numbers behind it, to be shown."""
 
     def __bool__(self) -> bool:
         return self.verdict == "accepted"
@@ -136,9 +146,11 @@ def accept(before: Results, after: Results, *, alpha: float = ALPHA, tried: int 
                            + (f", {tried} changes tried)" if tried > 1 else ")"))
     if held_out is not None and held_out.difference < -margin - 1e-9:
         (refused if held_out.p <= alpha else unclear).append(f"held-out: {_change(held_out)}, a loss")
+    parts: list[tuple[Literal["train", "held_out"], Difference | None]] = [("train", train), ("held_out", held_out)]
+    measured = {name: Measured(cases=part.cases, before=part.a, after=part.b) for name, part in parts if part}
     if refused or unclear:
-        return Decision(verdict="refused" if refused else "unclear", why=refused + unclear)
-    return Decision(verdict="accepted", why=[f"{name}: {_change(part)}" for name, part in
+        return Decision(verdict="refused" if refused else "unclear", why=refused + unclear, measured=measured)
+    return Decision(verdict="accepted", measured=measured, why=[f"{name}: {_change(part)}" for name, part in
                                              (("train", train), ("held-out", held_out)) if part is not None])
 
 

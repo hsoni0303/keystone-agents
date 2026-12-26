@@ -87,3 +87,18 @@ async def test_a_missing_value_is_left_out_and_said(ctx: RunContext) -> None:
 @pytest.mark.parametrize("expression", ["(-8) ** 0.5", "3 > 2", "1e308 * 10", "10 ** 100 ** 50"])
 async def test_the_calculator_gives_ordinary_numbers_only(ctx: RunContext, expression: str) -> None:
     assert str((await invoke_tool(calculator_tool(), ctx, expression=expression)).content).startswith("Can't compute")
+
+
+async def test_figures_from_several_letters_add_up() -> None:
+    ctx = RunContext()
+    for power in (9, 7):
+        hold(ctx, {"text": f"We need {power} kW."}, outside=True)
+    assert "quoted_from=['{p1.text}', '{p2.text}']" in await shown(ctx, "9 + 7", quoted_from="{p1.text}")
+    assert await shown(ctx, "9 + 7", quoted_from="['{p1.text}', '{p2.text}']") == "16"
+
+
+@pytest.mark.parametrize(("value", "unit", "reads"), [
+    (9.25, "percent", "9.3%"), (2.675, "money:GBP", "£2.68"), (100.1 + 200.2 + 71.375, None, "371.68"),
+    (-2.675, None, "-2.68"), (1e22, "count", "10" + ",000" * 7)])
+def test_halves_go_up(value: float, unit: str | None, reads: str) -> None:
+    assert figure(value, unit) == reads

@@ -15,7 +15,7 @@ from langchain_core.tools import BaseTool
 
 from keystone.agents.filling import fill, unfilled
 from keystone.agents.rules import THEIR_RULES
-from keystone.agents.unattended import unattended
+from keystone.agents.unattended import nobody_to_ask, unattended, withheld
 from keystone.core.middleware import ToolHandler, ToolOutcome, not_run
 from keystone.core.ruling import Rule, only_theirs, ruled
 from keystone.core.run import RunContext, current
@@ -84,7 +84,7 @@ class Approvals(HumanInTheLoopMiddleware):
         """The last message with its references filled in, and the calls in it that wait for the person."""
         ctx = current(runtime)
         asked = next((m for m in reversed(state["messages"]) if isinstance(m, AIMessage)), None)
-        if asked is None or unattended(ctx) is not None:
+        if asked is None or nobody_to_ask(ctx):
             return {ASKED_ABOUT: []}  # nobody to ask: `HeldBack` refuses the call
         calls: list[ToolCall] = [
             {**call, "args": fill(call["args"], self.acting[call["name"]], ctx.results, ctx.display)}
@@ -94,7 +94,7 @@ class Approvals(HumanInTheLoopMiddleware):
             **waits, "messages": [asked.model_copy(update={"tool_calls": calls})]}
 
     def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        return super().after_model(state, runtime) if unattended(current(runtime)) is None else None
+        return super().after_model(state, runtime) if not nobody_to_ask(current(runtime)) else None
 
     async def aafter_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
         return self.after_model(state, runtime)
@@ -104,10 +104,10 @@ class Approvals(HumanInTheLoopMiddleware):
             return not_run(request, "Not done: " + "; ".join(wrong))
         ctx, name = current(request.runtime), request.tool_call["name"]
         rule = self._rule(request.tool_call, ctx)
-        if rule is not None and (rule.may == "never" or (rule.may == "ask" and unattended(ctx) is not None)):
+        if rule is not None and (rule.may == "never" or (rule.may == "ask" and nobody_to_ask(ctx))):
             why = "never to do this" if rule.may == "never" else "to ask them first, and nobody is there to ask"
             return not_run(request, f"Not done: the person's standing rule is {why}. Say so in the answer.")
-        if rule is not None and rule.may == "allow" and name in self.waits and only_theirs(ctx):
+        if rule is not None and rule.may == "allow" and name in self.waits and self._settled(ctx):
             ctx.emit("action.allowed", tool=name, rule=rule.id)
         return await super().awrap_tool_call(request, handler)
 
@@ -116,15 +116,20 @@ class Approvals(HumanInTheLoopMiddleware):
 
     def _asks(self, call: ToolCall, runtime: Any) -> bool:
         """Whether the person is asked about this call."""
-        if self._wrong(call, runtime):
-            return False
         ctx = current(runtime)
+        if self._wrong(call, runtime) or call["name"] in withheld(ctx):
+            return False
         rule = self._rule(call, ctx)
         if rule is None:
             return call["name"] in self.waits
         if rule.may == "allow":
-            return call["name"] in self.waits and not only_theirs(ctx)
+            return call["name"] in self.waits and not self._settled(ctx)
         return rule.may == "ask"
+
+    @staticmethod
+    def _settled(ctx: RunContext) -> bool:
+        """Whether a standing yes is enough. In a run with nobody there it never is."""
+        return only_theirs(ctx) and unattended(ctx) is None
 
     def _wrong(self, call: ToolCall, runtime: Any) -> list[str]:
         return unfilled(call["args"], current(runtime).results) if call["name"] in self.acting else []

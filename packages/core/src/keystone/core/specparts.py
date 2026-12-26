@@ -18,14 +18,14 @@ OWN_ANSWER = "keystone.Answer"
 Planning = Annotated[Literal["off", "auto", "always"], Off]
 
 ORCHESTRATOR_CHECKS: dict[str, CheckMode] = {
-    "references": "send_back", "figures": "send_back", "names": "send_back", "caveats": "send_back",
-    "claims": "send_back", "comparisons": "send_back", "addresses": "send_back", "reconcile": "send_back",
-    "rescoped": "send_back",
+    "references": "send_back", "figures": "send_back", "names": "send_back", "counts": "send_back",
+    "caveats": "send_back", "claims": "send_back", "comparisons": "send_back", "addresses": "send_back",
+    "reconcile": "send_back", "rescoped": "send_back", "done": "send_back",
     "dates": "log", "plan": "send_back", "length": "log",
 }
 WORKER_CHECKS: dict[str, CheckMode] = {"references": "send_back", "figures": "send_back", "names": "send_back",
-                                      "caveats": "send_back", "claims": "send_back", "comparisons": "send_back",
-                                      "addresses": "send_back"}
+                                      "counts": "send_back", "caveats": "send_back", "claims": "send_back",
+                                      "comparisons": "send_back", "addresses": "send_back", "done": "send_back"}
 
 
 class SpecPart(BaseModel):
@@ -52,6 +52,9 @@ class Limits(SpecPart):
         "model needs its `price`); then the person is asked whether to go on"))
     tokens: int | None = Field(default=None, gt=0, description=(
         "the same limit in tokens, those read and those written together"))
+    tools: dict[str, Annotated[int, Field(ge=0)]] = Field(default_factory=dict, description=(
+        "calls of single tools for one request, `{web_search: 6}`; several names, separated by commas, share one "
+        "limit. More are not made, and the agent works with what it holds"))
 
 
 class Guarantees(SpecPart):
@@ -103,6 +106,9 @@ class AnswerSettings(SpecPart):
         "each check's mode: `send_back`, `log` or `off`; a list means those checks send back"))
     attempts: int = Field(default=2, ge=0, description=(
         "how often an answer is sent back before it goes out with what is wrong written under it"))
+    refused: Literal["mark", "leave_out"] = Field(default="mark", description=(
+        "what becomes of what is still refused after that: `mark` writes under the answer what is not certain, "
+        "`leave_out` takes those sentences out, and the answer says how many went"))
     max_chars: int | None = Field(default=6000, description=(
         "the longest answer the `length` check lets pass; null: any"))
     rubric: RubricSettings | None = Field(default=None, description=(
@@ -127,6 +133,7 @@ class ReportSettings(SpecPart):
         "the report's model: `keystone.Report`, your own as pkg.mod:Class, or `text` for plain text"))
     checks: dict[str, CheckMode] = Field(default_factory=lambda: dict(WORKER_CHECKS), description="as for an answer")
     attempts: int = Field(default=2, ge=0, description="as for an answer")
+    refused: Literal["mark", "leave_out"] = Field(default="mark", description="as for an answer")
     rubric: RubricSettings | None = Field(default=None, description="as for an answer")
     sources: SourceSettings | None = Field(default=None, description="as for an answer")
 

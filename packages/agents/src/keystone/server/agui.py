@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 from weakref import WeakKeyDictionary
 
@@ -38,19 +39,32 @@ from ag_ui.core import (
     ToolCallEndEvent,
 )
 from ag_ui_langgraph import LangGraphAgent
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import AIMessageChunk, BaseMessage, HumanMessage
+from langgraph.types import Command
 
 from keystone.agents.unattended import asked_alone
+from keystone.channels import HAND_ON_TO, HANDED_ON
 from keystone.core.answers import answer_id
+from keystone.core.depth import DEPTH
 from keystone.core.errors import TooLongAgoError
 from keystone.core.events import Event, subscribe
 from keystone.core.mailbox import Letter
 from keystone.core.principal import ANONYMOUS, Principal, thread_key
+from keystone.core.question import NO_SAID, actions_of
 from keystone.core.references import resolve
 from keystone.core.results import Results
-from keystone.core.state import ASKED_AS, FINAL, GOES_ON_ELSEWHERE, MOST_STEPS
+from keystone.core.state import ASKED_AS, BY_AGENT, FINAL, GO_AHEAD, GOES_ON_ELSEWHERE, MOST_STEPS, SPOKEN, STILL_OURS
 from keystone.core.units import TIME_KINDS, is_number, kind_of
-from keystone.server.chat_state import asks_incognito, chat_messages, resume_answers, waits_for
+from keystone.server.chat_state import (
+    AT,
+    asks_incognito,
+    chat_messages,
+    depth_asked,
+    goes_ahead,
+    resume_answers,
+    stop_waiting,
+    waits_for,
+)
 from keystone.server.run import as_custom, run_failed
 from keystone.voice import asked_aloud
 
@@ -95,8 +109,8 @@ def cited(final: dict[str, Any], results: Results) -> list[dict[str, Any]]:
     """The numbers and dates an answer rests on, as they are held and as they read in its text."""
     outside = final.get("outside") or []
     found = {ref: resolve(ref, results) for ref in final.get("figures") or {} if ref not in outside}
-    return [{"ref": ref, "value": f.value, "unit": f.unit, "reads": final["figures"][ref]} for ref, f in found.items()
-            if f is not None and (is_number(f.value) or kind_of(f.unit) in TIME_KINDS)]
+    return [{"ref": ref, "value": f.value, "unit": f.unit, "reads": final["figures"][ref], "meaning": f.meaning}
+            for ref, f in found.items() if f is not None and (is_number(f.value) or kind_of(f.unit) in TIME_KINDS)]
 
 
 def open_parts(events: Sequence[BaseEvent]) -> Iterator[BaseEvent]:
@@ -114,6 +128,46 @@ def open_parts(events: Sequence[BaseEvent]) -> Iterator[BaseEvent]:
             steps.pop(event.step_name, None)  # type: ignore[attr-defined]
     yield from (ToolCallEndEvent(type=EventType.TOOL_CALL_END, tool_call_id=call) for call in calls)
     yield from (StepFinishedEvent(type=EventType.STEP_FINISHED, step_name=step) for step in steps)
+
+
+def _parts(event: Any) -> Iterator[Any]:
+    """A piece of a model's message as the adapter reads one: a call's name, or some of its arguments, and nothing
+    else. It takes one of these from each piece and drops the rest; some servers (vLLM) send several together, and the
+    last ones with the finish."""
+    chunk = (event.get("data") or {}).get("chunk") if event.get("event") == "on_chat_model_stream" else None
+    pieces = getattr(chunk, "tool_call_chunks", None)
+    if not isinstance(chunk, AIMessageChunk) or not pieces:
+        yield event
+        return
+    content: Any = chunk.content
+    for piece in pieces:
+        split = [{**piece, "args": ""}, {**piece, "name": None, "id": None}] if piece.get("name") else [piece]
+        for one in split:
+            if one.get("name") or one.get("args"):
+                part = chunk.model_copy(update={"tool_call_chunks": [one], "content": content, "response_metadata": {},
+                                                "usage_metadata": None})
+                content = ""
+                yield {**event, "data": {**event["data"], "chunk": part}}
+    yield {**event, "data": {**event["data"], "chunk": chunk.model_copy(update={"tool_call_chunks": [],
+                                                                                "content": ""})}}
+
+
+def _pauses(event: Any) -> bool:
+    """Whether a piece says nothing. The adapter takes one for the end of a call, which comes with the message's."""
+    chunk = (event.get("data") or {}).get("chunk") if event.get("event") == "on_chat_model_stream" else None
+    return isinstance(chunk, AIMessageChunk) and not (
+        chunk.content or chunk.tool_call_chunks or chunk.additional_kwargs or chunk.usage_metadata
+        or chunk.response_metadata.get("finish_reason"))
+
+
+def asked_by_agent(input: RunAgentInput) -> bool:
+    """Whether an agent wrote this question, in a thread it opened."""
+    return bool(input.messages) and getattr(input.messages[-1], "name", None) == BY_AGENT
+
+
+def _no_to(asked: Any) -> Any:
+    actions = actions_of(asked)
+    return {"decisions": [{"type": "reject"} for _ in actions]} if actions else NO_SAID
 
 
 def _op_path(op: Any) -> str:
@@ -139,8 +193,12 @@ class KeystoneAGUIAgent(LangGraphAgent):  # type: ignore[misc]  # the adapter sh
         self._failure: Exception | None = None
         self.gone: Callable[[], bool] = bool
         """Whether another server goes on with the run by now."""
+        self.ours: Callable[[], Awaitable[bool]] | None = None
+        """The same, asked of the database: whether this one still has it."""
         self.incognito = False
         """The chat was asked in as incognito before: this question is so too."""
+        self._slot: str | None = None
+        """The step whose model writes the piece that is read now."""
         self._goes_on = False
         """The graph goes on from its checkpoint and takes no input."""
 
@@ -199,7 +257,19 @@ class KeystoneAGUIAgent(LangGraphAgent):  # type: ignore[misc]  # the adapter sh
         return _public(super().get_state_snapshot(state))
 
     def _filter_reserved_input_messages(self, messages: list[BaseMessage]) -> list[BaseMessage]:
-        return [m for m in messages if isinstance(m, HumanMessage)]
+        now = datetime.now(UTC).isoformat()
+        return [m.model_copy(update={"additional_kwargs": m.additional_kwargs | {AT: now}})
+                for m in messages if isinstance(m, HumanMessage)]
+
+    @staticmethod
+    def _detect_edited_human_message(incoming_messages: list[BaseMessage], checkpoint_messages: list[BaseMessage]
+                                     ) -> HumanMessage | None:
+        """A question that is asked again with its id is answered anew, whether or not its words have changed: the
+        adapter looks at the words only, and would go on behind the first answer."""
+        changed = LangGraphAgent._detect_edited_human_message(incoming_messages, checkpoint_messages)
+        newest = next((m for m in reversed(incoming_messages) if isinstance(m, HumanMessage)), None)
+        there = {m.id for m in checkpoint_messages if isinstance(m, HumanMessage)}
+        return changed or (newest if newest is not None and newest.id in there else None)
 
     def _keyed(self, input: RunAgentInput) -> RunAgentInput:
         """The input on the thread as it is stored, and the run's context."""
@@ -209,6 +279,15 @@ class KeystoneAGUIAgent(LangGraphAgent):  # type: ignore[misc]  # the adapter sh
         if (alone := asked_alone(input.forwarded_props)) is not None:
             alone.apply(self.ctx)
         self.ctx.services.update(asked_aloud(input.forwarded_props))
+        self.ctx.services[GO_AHEAD] = goes_ahead(input)
+        if (depth := depth_asked(input)) in self.keystone.builder.depths:  # one kept for later may be gone by now
+            self.ctx.services[DEPTH] = depth
+        props = input.forwarded_props if isinstance(input.forwarded_props, dict) else {}
+        self.ctx.services |= {name: props.get(name) for name in (HAND_ON_TO, HANDED_ON)}
+        if asked_by_agent(input):
+            self.ctx.services.setdefault("priority", "thread")
+        elif self.ctx.service(SPOKEN):
+            self.ctx.services.setdefault("priority", "talking")
         return input.model_copy(update={"thread_id": thread})
 
     async def run(self, input: RunAgentInput) -> AsyncGenerator[Any, None]:
@@ -217,10 +296,18 @@ class KeystoneAGUIAgent(LangGraphAgent):  # type: ignore[misc]  # the adapter sh
         if answers:
             self.ctx = await self.keystone.go_on(self.ctx, answers)
         else:
+            await self._nothing_waits(keyed.thread_id)
             await self.keystone.begin(self.ctx, self.name)
         self._use(self.keystone.graph(self.ctx, self.name), input)
         async for event in self._events(keyed, input.thread_id):
             yield event
+
+    async def _nothing_waits(self, thread: str) -> None:
+        """A new question instead of an answer: what the chat waited for is not done. Left waiting, the adapter would
+        ask it again and lose the question."""
+        graph = await self.keystone.graph_of(thread, self.name)
+        if (await graph.aget_state({"configurable": {"thread_id": thread}})).interrupts:
+            await stop_waiting(self.keystone, self.name, thread)
 
     async def carry_on(self, input: RunAgentInput, before: Sequence[BaseEvent]) -> AsyncGenerator[Any, None]:
         """Go on with the run of `input` after the events it has sent. What had finished is not done again."""
@@ -277,9 +364,37 @@ class KeystoneAGUIAgent(LangGraphAgent):  # type: ignore[misc]  # the adapter sh
             self._failure = exc
             raise
 
+    async def _handle_single_event(self, event: Any, state: Any) -> AsyncGenerator[Any, None]:
+        self._slot = (event.get("metadata") or {}).get("langgraph_checkpoint_ns") or None
+        for part in _parts(event):
+            if _pauses(part):
+                continue
+            async for sent in super()._handle_single_event(part, state):
+                yield sent
+
+    # The adapter has one place for the message being streamed. Members at work at once each need their own, or they
+    # write the arguments of their calls into each other.
+
+    def get_message_in_progress(self, run_id: str, lane: str | None = None) -> Any:
+        return super().get_message_in_progress(run_id, lane or self._slot)
+
+    def set_message_in_progress(self, run_id: str, data: Any, lane: str | None = None) -> None:
+        super().set_message_in_progress(run_id, data, lane or self._slot)
+
+    def clear_message_in_progress(self, run_id: str, lane: str | None = None) -> None:
+        super().clear_message_in_progress(run_id, lane or self._slot)
+
+    def _build_command_from_agui_resume(self, entries: list[Any], *, open_interrupts: Any = None) -> Command[Any]:
+        """Each answer goes to the question it is for. Those nobody answered yet are asked again; one that was closed
+        without an answer is a no."""
+        asked = {i.id: i.metadata["langgraph"]["raw"] for i in open_interrupts or []}
+        return Command(resume={entry.interrupt_id: _no_to(asked.get(entry.interrupt_id))
+                               if entry.status == "cancelled" and entry.payload is None else entry.payload
+                               for entry in entries})
+
     async def _merged(self, input: RunAgentInput) -> AsyncGenerator[tuple[str, Any], None]:
         """The adapter's events and this run's keystone events, in the order they happen."""
-        self.ctx.services[GOES_ON_ELSEWHERE] = self.gone
+        self.ctx.services |= {GOES_ON_ELSEWHERE: self.gone, STILL_OURS: self.ours}
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         run_id = self.ctx.run_id

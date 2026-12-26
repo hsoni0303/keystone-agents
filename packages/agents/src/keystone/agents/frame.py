@@ -7,13 +7,14 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any, NotRequired
 
 from langchain.agents.middleware import AgentMiddleware, AgentState
 from langchain.agents.middleware.types import ToolCallRequest
 from langchain_core.messages import ToolMessage
 
-from keystone.agents.phases import AT_ONCE, PIECES
+from keystone.agents.phases import AT_ONCE, PIECES, STOPPABLE
 from keystone.agents.slow import SLOW, SlowWork
 from keystone.agents.teamwork import TEAMWORK, TeamWork
 from keystone.core.middleware import ToolHandler, ToolOutcome
@@ -29,8 +30,10 @@ from keystone.core.state import (
     PLANS,
     QUESTIONS,
     RESULTS,
+    SENT,
     SETTLED,
     SKILLS_READ,
+    STILL_OURS,
     by_agent,
     question_at,
 )
@@ -45,8 +48,8 @@ WRITES = "_writes"
 """The service with every write the run began, and what it answered."""
 SHARED: dict[str, type] = {QUESTIONS: list, SETTLED: list, PLANS: dict, RESERVED: set, TOOL_CALLS: dict,
                            "_member_semaphores": dict, "reads": dict, PAGES_READ: list, SKILLS_READ: list,
-                           WRITES: dict, ELSEWHERE: dict, TOLD: list,
-                           TEAMWORK: TeamWork, SLOW: SlowWork, PIECES: dict, AT_ONCE: set}
+                           WRITES: dict, ELSEWHERE: dict, TOLD: list, SENT: list,
+                           TEAMWORK: TeamWork, SLOW: SlowWork, PIECES: dict, AT_ONCE: set, STOPPABLE: dict}
 """Run-wide containers made at the top, so every member's copy of the services shares them."""
 
 CUT_SHORT = ("This action was cut short while it ran, so whether it was done is not known. It is not run again. "
@@ -78,6 +81,8 @@ class RunFrame(AgentMiddleware[FrameState, Any, Any]):
                          "small_list_rows": self.small_list_rows}
         if ctx.frame.depth == 0:
             ctx.services["entry"] = self.spec.name
+            if (ctx.frame.agent, ctx.frame.kind) != (self.spec.name, self.spec.kind):
+                ctx.frame = replace(ctx.frame, agent=self.spec.name, kind=self.spec.kind)
             for key, kind in SHARED.items():
                 ctx.services.setdefault(key, kind())
             ctx.services.setdefault("_call_lock", threading.Lock())
@@ -125,9 +130,11 @@ class RunFrame(AgentMiddleware[FrameState, Any, Any]):
             said = writes_of_run[this]
             return ToolMessage(CUT_SHORT if said is None else said, tool_call_id=request.tool_call["id"],
                                name=request.tool_call["name"], status="error" if said is None else "success")
+        await _ours(ctx)
         writes_of_run[this] = None
         if ctx.keeper is not None:
             await ctx.keeper.save()
+            await _ours(ctx)  # saving waits for a database that is away, and another server may have the run since
         work = asyncio.ensure_future(handler(request))
         try:
             done = await asyncio.shield(work)
@@ -147,6 +154,13 @@ class RunFrame(AgentMiddleware[FrameState, Any, Any]):
         final = state.get(FINAL) or {}
         ctx.emit("agent.finished", agent=self.spec.name, kind=final.get("kind"), flags=final.get("flags", []))
         return {RESULTS: ctx.store.dump()} if ctx.frame.depth == 0 and ctx.keeper is None else None
+
+
+async def _ours(ctx: RunContext) -> None:
+    """Stop here when another server goes on with the run: it does the write, or knows that it was begun."""
+    ours = ctx.service(STILL_OURS)
+    if ours is not None and not await ours():
+        raise asyncio.CancelledError
 
 
 def _said(done: ToolOutcome) -> str:

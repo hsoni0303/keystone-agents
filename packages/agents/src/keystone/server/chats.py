@@ -17,7 +17,14 @@ from keystone.core.errors import NotFoundError
 from keystone.core.events import Event
 from keystone.core.principal import Principal, thread_key
 from keystone.server.capabilities import CHAT_SEARCH, require
-from keystone.server.chat_state import asks_incognito, newest_question, public_chat, resume_answers
+from keystone.server.chat_state import (
+    asks_incognito,
+    newest_question,
+    public_chat,
+    resume_answers,
+    was_handed_on,
+    workflows_of,
+)
 from keystone.server.errors import Refused, checked_text
 from keystone.server.paging import Paged
 from keystone.server.queue import Queues
@@ -26,6 +33,7 @@ from keystone.server.run import Run, as_custom
 from keystone.server.runs import RunRegistry
 from keystone.server.threads import Chat as Caller
 from keystone.server.titles import Titles, first_title
+from keystone.standing.book import CHAT_OF
 from keystone.storage import Chat, ChatStore
 from keystone.storage.shared import Place
 
@@ -54,6 +62,10 @@ class ChatSummary(BaseModel):
     status: Literal["working", "waiting", "finished", "failed", "cancelled"] | None = None
     """What its last run does or how it ended (`waiting`: for the person), as long as that is known."""
     run_id: str | None = None
+    by: str | None = None
+    """Which agent worked on its last question. The chat stays the one's that got the first (`agent`)."""
+    own_agent: str | None = None
+    """The agent of the person's own that it belongs to."""
 
 
 class Chats:
@@ -67,6 +79,8 @@ class Chats:
         self.titles = titles
         self.on_delete: list[Callable[[str], Awaitable[object]]] = []
         """Each called with the stored thread of a chat that is deleted."""
+        self.whose: Callable[[list[str]], Awaitable[dict[str, str]]] | None = None
+        """Which agent of a person's own each of these chats (their stored threads) belongs to."""
         self._naming = Background()
 
     async def open(self, agent: str, principal: Principal, asked: RunAgentInput) -> Chat:
@@ -80,7 +94,7 @@ class Chats:
         return found
 
     async def ask(self, principal: Principal, thread_id: str, title: str, agent: str, text: str,
-                  incognito: bool = False, *, by_agent: bool = True) -> None:
+                  incognito: bool = False, *, by_agent: bool = True, depth: str | None = None) -> None:
         """Have a question worked on in a new chat of this person; `by_agent`: an agent wrote it. Asking it again does
         nothing."""
         thread = thread_key(principal, thread_id)
@@ -90,7 +104,7 @@ class Chats:
             return
         await self.store.change(thread, title=title)
         await self.queues.add(thread, text, agent=agent, thread_id=thread_id, principal=principal, by_agent=by_agent,
-                              incognito=incognito, id=uuid.uuid5(uuid.NAMESPACE_OID, thread).hex[:12])
+                              incognito=incognito, depth=depth, id=uuid.uuid5(uuid.NAMESPACE_OID, thread).hex[:12])
 
     async def refuse_deleted(self, principal: Principal, thread_id: str) -> None:
         if await self.store.deleted(thread_key(principal, thread_id)):
@@ -120,13 +134,16 @@ class Chats:
         return list(zip(found, await self.summaries(found), strict=True))
 
     async def summaries(self, chats: list[Chat]) -> list[ChatSummary]:
-        latest = await self.runs.latest_of([chat.thread for chat in chats])
+        threads = [chat.thread for chat in chats]
+        latest = await self.runs.latest_of(threads)
+        whose = await self.whose(threads) if self.whose is not None and threads else {}
         out = []
         for chat in chats:
             run = latest.get(chat.thread)
             out.append(ChatSummary(**{name: getattr(chat, name) for name in (
                 "id", "title", "agent", "pinned", "archived", "created_at", "updated_at")},
-                status=None if run is None else run.outcome or "working", run_id=run.key[1] if run else None))
+                status=None if run is None else run.outcome or "working", run_id=run.key[1] if run else None,
+                by=run.agent if run else None, own_agent=whose.get(chat.thread)))
         return out
 
     async def one(self, principal: Principal, thread_id: str) -> Chat:
@@ -174,16 +191,18 @@ def chat_routes(app: FastAPI, chats: Chats, find: Find) -> None:
     keystone = chats.keystone
 
     @app.get("/threads")
-    async def listed(principal: Caller, page: Paged, archived: bool = False, search: str | None = None
-                     ) -> dict[str, Any]:
-        """The last used first, in pages; with `?search=` those with these words, archived or not, all at once."""
+    async def listed(principal: Caller, page: Paged, archived: bool = False, search: str | None = None,
+                     all: bool = False) -> dict[str, Any]:
+        """The last used first, in pages; with `?search=` those with these words, archived or not, all at once. What
+        a standing agent did in a chat of its own is left out without `?all=true`: it is told as news."""
         if search is not None:
             require(app, CHAT_SEARCH, principal)
             return {"chats": await find(principal, search, page.size), "next": None}
 
         async def read(*, limit: int, after: Place | None) -> list[Chat]:
             last = (after[0], thread_key(principal, after[1])) if after else None
-            return await chats.store.page(principal.hashed_id(), archived=archived, limit=limit, after=last)
+            return await chats.store.page(principal.hashed_id(), archived=archived, limit=limit, after=last,
+                                          without=None if all else CHAT_OF)
 
         found, more = await page.of(read, lambda c: (c.updated_at, c.id))
         return {"chats": await chats.summaries(found), "next": more}
@@ -197,9 +216,18 @@ def chat_routes(app: FastAPI, chats: Chats, find: Find) -> None:
         chat = await chats.one(principal, thread_id)
         running = await chats.runs.running(chat.thread)
         agent = chat.agent if chat.agent in keystone.agents else None
+        last = (await chats.runs.latest_of([chat.thread])).get(chat.thread)
         return await public_chat(keystone, agent, chat.thread) | {
+            "agent": last.agent if last is not None and not was_handed_on(last.request) else chat.agent,
             "running": running.key[1] if running else None,
             "incognito": await chats.incognito(principal, chat)}
+
+    @app.get("/threads/{thread_id}/workflows")
+    async def workflows(thread_id: str, principal: Caller) -> dict[str, Any]:
+        """The work its agents did piece by piece. What is at work now comes as `workflow.*` events of the run."""
+        chat = await chats.one(principal, thread_id)
+        agent = chat.agent if chat.agent in keystone.agents else None
+        return {"workflows": await workflows_of(keystone, agent, chat.thread)}
 
     @app.patch("/threads/{thread_id}")
     async def change(thread_id: str, body: ChatChange, principal: Caller) -> ChatSummary:

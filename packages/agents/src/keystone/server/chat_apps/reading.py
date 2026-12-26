@@ -6,9 +6,11 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from itertools import groupby
 
 from keystone.chat_apps import ChatApp, Incoming
+from keystone.core.background import Background
 from keystone.core.errors import KeystoneError
 from keystone.server.chat_apps.talk import Talk
 from keystone.server.run import log
@@ -16,12 +18,16 @@ from keystone.server.run import log
 HOLD_S = 90.0
 """How long a server has an app for itself: longer than one wait for messages."""
 LONGEST_PAUSE_S = 60.0
+PATIENCE_S = 3.0
+"""How long the next messages wait for these to be handled. One that takes longer, as a long voice message does, goes on
+beside them, so that nobody waits for somebody else's."""
 
 
 class Reading:
     def __init__(self, talk: Talk) -> None:
         self.talk, self.chat_apps = talk, talk.chat_apps
         self.server = uuid.uuid4().hex
+        self.late = Background()
 
     async def watch(self) -> None:
         """Read every app until the server stops."""
@@ -29,6 +35,8 @@ class Reading:
             try:
                 await asyncio.gather(*(self._read(name, app) for name, app in self.chat_apps.apps.items()))
             finally:
+                if not await self.late.settled(within=PATIENCE_S):
+                    await self.late.cancel()
                 await self.talk.telling.stop()
 
     async def _read(self, name: str, app: ChatApp) -> None:
@@ -62,20 +70,31 @@ class Reading:
         found, now = await app.updates(position)
         if found:
             await store.hold(name, self.server, HOLD_S)
-            await self.handled(name, found)
+            late = asyncio.Event()
+            work = self.late.start(self.handled(name, found, late=late.is_set))
+            await asyncio.wait({work}, timeout=PATIENCE_S)
+            if work.done():
+                work.result()
+            late.set()
         if now is not None and now != position:
             await store.read_to(name, self.server, now)
         return True
 
-    async def handled(self, name: str, found: Sequence[Incoming]) -> None:
-        """Do what messages ask for: those of one account in their order, those of several at once."""
+    async def handled(self, name: str, found: Sequence[Incoming], *, late: Callable[[], bool] = bool) -> None:
+        """Do what messages ask for: those of one account in their order, those of several at once. `late`: they are
+        not delivered again any more, so whoever wrote is told when this server can't take them."""
         by_account: dict[str, list[Incoming]] = defaultdict(list)
         for said in found:
             by_account[said.account].append(said)
 
         async def of_one(messages: list[Incoming]) -> None:
-            for said in messages:
-                await self.talk.handle(name, said)
+            for _, album in groupby(messages, lambda said: said.album or said.id):
+                try:
+                    await asyncio.gather(*(self.talk.handle(name, said) for said in album))
+                except Exception as exc:
+                    if not late():
+                        raise
+                    await self.talk.failed(self.chat_apps.app(name), messages[0].account, exc)
 
         await asyncio.gather(*map(of_one, by_account.values()))
 

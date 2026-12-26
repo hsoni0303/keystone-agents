@@ -3,6 +3,7 @@ person sets it to work, changes it, stops it or deletes it. What it does by itse
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import uuid
@@ -11,30 +12,44 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
+from pydantic import Field
+
 from keystone.core.check import team
+from keystone.core.depth import NORMAL, depth_named
 from keystone.core.errors import KeystoneError, NotFoundError, described, existing
 from keystone.core.hashing import new_id
 from keystone.core.plugins import build_impl, import_object
 from keystone.core.principal import Principal, kept_person, owner_of, person_of, public_thread
 from keystone.core.project import settings_of
 from keystone.core.results import utcnow
+from keystone.core.run import RunContext
 from keystone.core.specs import AgentSpec, GraphSpec, RemoteSpec
 from keystone.core.standing import (
     Cause,
     News,
+    NotWanted,
     Pause,
     Schedule,
     StandingAgent,
     StandingError,
     StandingRun,
     StandingStateError,
+    TooManyError,
 )
+from keystone.core.state import ENTRY
 from keystone.core.strict import Strict
+from keystone.core.words import phrase
 from keystone.standing.config import StandingConfig
+from keystone.standing.ended import WorkEnded, set_up
+from keystone.standing.hooks import WebhookTrigger, is_signed, new_secret, with_call
+from keystone.standing.needs import Check, checked_needs, own_checks
 from keystone.standing.propose import propose_tool
 from keystone.standing.reading import person_for, read_as
 from keystone.standing.repeating import Repeats
+from keystone.standing.said import LAST, TOLD_THEM, told_them
 from keystone.standing.triggers import OURS, TRIGGERS, Look, Seen, Trigger, kept_trigger, trigger_of
+from keystone.standing.trying import Tried, nothing_kept, tried
+from keystone.standing.updates import Feed, UpdatesTrigger
 from keystone.storage import Change, LastingStanding, StandingHere, StandingStore
 from keystone.storage.shared import PAGE, Place, StoreInUse
 from keystone.tools import PROPOSE_STANDING
@@ -48,6 +63,11 @@ PersonAgain = Callable[[dict[str, Any]], Awaitable[Principal | None]]
 """Who a standing agent works for, with a fresh token; None when they must sign in first."""
 Notify = Callable[[News, StandingAgent], Any]
 LONGEST_NAME, LONGEST = 120, 4000
+QUOTED, MOST_UNWANTED = 200, 10
+"""Characters of a piece of news that is not wanted, and how many such."""
+CHAT_OF = "standing-"
+"""How the id of a chat begins that a standing agent has of its own."""
+AT_DEPTH = phrase("{when}, {depth} work")
 
 
 class Draft(Strict):
@@ -61,8 +81,17 @@ class Draft(Strict):
     entry: str | None = None
     tell: Literal["changes", "always"] = "changes"
     drafts: bool = False
+    asks: bool = False
+    """It may ask the person, or for their approval, and then waits."""
     repeat: bool = False
     """Code gives its last answer again with new figures, where it can."""
+    needs: list[str] = Field(default_factory=list)
+    """What code looks for before each run, as `page: https://…`."""
+    if_missing: Literal["tell", "skip", "retry"] = "tell"
+    keep: bool = False
+    """It goes on also when nobody reads what it tells (`standing.pause_unread`)."""
+    depth: str | None = None
+    """A step of the project's `depth:`."""
 
 
 class Edited(Strict):
@@ -73,7 +102,12 @@ class Edited(Strict):
     trigger: dict[str, Any] | None = None
     tell: Literal["changes", "always"] | None = None
     drafts: bool | None = None
+    asks: bool | None = None
     repeat: bool | None = None
+    needs: list[str] | None = None
+    if_missing: Literal["tell", "skip", "retry"] | None = None
+    keep: bool | None = None
+    depth: str | None = None
 
 
 async def _as_kept(kept: dict[str, Any]) -> Principal | None:
@@ -102,8 +136,19 @@ class Standing:
         self.keystone = keystone
         self.config, _ = settings_of(StandingConfig, "standing", keystone.project, config)
         self.now = now
+        self.woken = asyncio.Event()
+        """Something is to be looked at before the clock's next look (`wake`)."""
         self.rules = rules or DEFAULT_RULES
-        self.kinds: dict[str, type[Trigger]] = {**OURS, **keystone.services.get(TRIGGERS, {}), **{
+        self.feeds: dict[str, Feed] = {name: build_impl(impl) for name, impl in self.config.feeds.items()}
+        """What people can follow all the time (the trigger `updates`)."""
+        self.checks: dict[str, Check] = own_checks(keystone) | {
+            name: build_impl(impl) for name, impl in self.config.needs.items()}
+        """What can be looked for before a run (`needs`)."""
+        self.on_proposed: list[Callable[[StandingAgent, str, Principal], Awaitable[None]]] = []
+        """Each told of one that an agent proposed, and of the chat (its stored thread) it was proposed in."""
+        keystone.on_run += [nothing_kept, self._told_them]
+        keystone.builder.notes.append(told_them)
+        self.kinds: dict[str, type[Trigger]] = {**OURS, **self._optional(), **keystone.services.get(TRIGGERS, {}), **{
             k: import_object(v) for k, v in self.config.triggers.items()}}
         self.notify: Notify | None = build_impl(self.config.notify) if self.config.notify else None
         self.store: StoreInUse[StandingStore] = StoreInUse(keystone, store, StandingHere, LastingStanding)
@@ -113,14 +158,29 @@ class Standing:
         keystone.builder.extra_middleware.append(self._repeats)
         keystone.builder.forget()
 
+    async def _told_them(self, ctx: RunContext) -> None:
+        entry = self.keystone.agents.get(str(ctx.service(ENTRY)))
+        if entry is not None and entry.role == "assistant" and not ctx.alone and not ctx.incognito:
+            ctx.services[TOLD_THEM] = await self.news(ctx.principal, limit=LAST)
+
+    def _optional(self) -> dict[str, type[Trigger]]:
+        """The triggers that a project has only once its settings say so."""
+        kinds: list[tuple[type[Trigger], object]] = [
+            (UpdatesTrigger, self.feeds), (WebhookTrigger, self.config.webhooks), (WorkEnded, True)]
+        return {kind.kind: kind for kind, on in kinds if on}
+
     def _repeats(self, spec: AgentSpec, builder: Any) -> list[Any]:
         return [Repeats(self, spec)] if spec.ending is not None and spec.name in self.entries() else []
 
     # what people do
 
-    async def create(self, person: Principal, draft: Draft | Mapping[str, Any]) -> StandingAgent:
-        """Set one up that works from now on."""
+    async def create(self, person: Principal, draft: Draft | Mapping[str, Any], *, id: str | None = None
+                     ) -> StandingAgent:
+        """Set one up that works from now on. `id`: code sets it up, once under this id, and it counts for nobody's
+        limit."""
         agent = self._made(person, draft)
+        if id is not None:
+            agent = agent.model_copy(update={"id": id, "chat": f"{CHAT_OF}{id}", "by_code": True})
         agent = await self._started(agent, person)
         await (await self.store()).add(agent, most=self.config.max_per_person)
         return agent
@@ -133,7 +193,23 @@ class Standing:
         _, seen = await self._first(agent, person)
         agent = agent.model_copy(update={"warnings": [*warnings, *([seen.note] if seen.note else [])]})
         await (await self.store()).add(agent, most=self.config.max_per_person)
+        for told in self.on_proposed if asked_in is not None else ():
+            await told(agent, str(asked_in), person)
         return agent
+
+    async def check(self, person: Principal, draft: Draft | Mapping[str, Any], *, new: bool = True) -> StandingAgent:
+        """The agent as it would begin, with when it would run; refused when it can't work, or, a `new` one, when the
+        person has as many as they may. Nothing is kept."""
+        agent, seen = await self._first(self._made(person, draft), person)
+        there = sum(not a.by_code for a in await self.every(person)) if new else 0
+        if there >= self.config.max_per_person:
+            raise TooManyError(f"there are {there} standing agents already", fix="delete one first")
+        return agent.model_copy(update={"warnings": [seen.note] if seen.note else []})
+
+    async def tells_of_work(self, person: Principal, entry: str) -> bool:
+        """Have the person told when work that `entry` gave away has ended; False when nobody will: they switched it
+        off, or `entry` can't work by itself here."""
+        return await set_up(self, person, entry)
 
     async def confirm(self, person: Principal, id: str) -> StandingAgent:
         agent = await self.get(person, id)
@@ -147,20 +223,25 @@ class Standing:
         changes = asked.model_dump(exclude_none=True)
         checked = self._made(person, {**agent.model_dump(include=set(Draft.model_fields)), **changes})
         changes = {k: getattr(checked, k) for k in changes}
+        if "trigger" in changes and agent.state == "paused" and agent.paused and agent.paused.why != "signed_out":
+            await self._first(agent.model_copy(update=changes), person)  # one that can't work is refused here
+            return await self._changed(person, id, lambda a, _: a.model_copy(update=changes | {"warnings": []}))
         if "trigger" in changes and agent.state != "proposed":
             return await self._restarted(person, agent.model_copy(update=changes), lambda a: True,
                                          changes | {"warnings": []})
         return await self._changed(person, id, lambda a, _: a.model_copy(update=changes))
 
-    async def pause(self, person: Principal, id: str, *, why: Literal["person", "all"] = "person") -> StandingAgent:
-        """No more looks and runs. A run that is being worked on ends; one that waits is given up."""
+    async def pause(self, person: Principal, id: str, *, why: str = "person", words: str = "") -> StandingAgent:
+        """No more looks and runs. A run that is being worked on ends; one that waits is given up. `why`: a short name
+        for the reason, the project's own too; `words`: the same as the person reads it."""
         now = self.now()
 
         def paused(agent: StandingAgent, run: StandingRun | None) -> Change:
             _must(agent, "on", "paused")
             stop = run.model_copy(update={"ended_at": now, "outcome": "cancelled"}) if run and not run.working else None
             return Change(agent.model_copy(update={
-                "state": "paused", "paused": Pause(why=why, at=now), "next_at": None, "updated_at": now}), stop)
+                "state": "paused", "paused": Pause(why=why, words=words, at=now), "next_at": None, "due_at": None,
+                "updated_at": now}), stop)
 
         return (await self._change(person, id, paused)).agent
 
@@ -169,8 +250,18 @@ class Standing:
         return [await self.pause(person, a.id, why="all") for a in await self.every(person) if a.state == "on"]
 
     async def resume_all(self, person: Principal) -> list[StandingAgent]:
-        return [await self.resume(person, a.id) for a in await self.every(person)
-                if a.state == "paused" and a.paused is not None and a.paused.why == "all"]
+        """Each that can go on does. One that can't, as its time has passed, stays paused and says why."""
+        found = []
+        for a in await self.every(person):
+            if a.state == "paused" and a.paused is not None and a.paused.why == "all":
+                try:
+                    found.append(await self._restarted(person, a, lambda now: now.state == "paused", {}, on=True))
+                except KeystoneError as exc:
+                    found.append(await self._troubled(person, a.id, exc.advice))
+        return found
+
+    async def _troubled(self, person: Principal, id: str, why: str) -> StandingAgent:
+        return await self._changed(person, id, lambda a, _: a.model_copy(update={"trouble": why}))
 
     async def every(self, person: Principal) -> list[StandingAgent]:
         """All of the person's, however many pages they are."""
@@ -195,13 +286,70 @@ class Standing:
                 raise StandingStateError("it is only proposed", fix="confirm it first")
             if run is not None and run.working:
                 raise StandingStateError("it is running already")
-            run = run or new_run(agent, Cause(kind="now", words="Its person asked for it."), now)
+            if run is not None and run.asked_at is not None:
+                raise StandingStateError("it waits for your answer in its chat")
+            run = run or new_run(agent, Cause(
+                kind="now", words="Its person asked for it.", hint=self._otherwise(agent)), now)
             return Change(agent.model_copy(update={"person": kept_person(person)}), run.model_copy(
                 update={"ready_at": now}))
 
         change = await self._change(person, id, starts)
         assert change.run is not None
         return change.run
+
+    async def try_out(self, person: Principal, id: str) -> Tried:
+        """What it would do now, a proposal too: it works once, and what it would change or send is noted, not done."""
+        agent = await self.get(person, id)
+        self._allowed(person, agent.entry)
+        return await tried(self, person, agent)
+
+    async def wake(self, owner: Principal | str, kind: str) -> int:
+        """Look at a person's triggers of this kind now, for something happened that they watch: a piece of work
+        ended, a message came. `owner`: the person, or their hashed id. Returns how many are looked at."""
+        store, now, woken = await self.store(), self.now(), 0
+
+        def rule(agent: StandingAgent, _: StandingRun | None) -> Change:
+            return Change(agent.model_copy(update={"next_at": now}) if agent.state == "on" else agent)
+
+        after = None
+        while page := await store.page(owner if isinstance(owner, str) else owner.hashed_id(), after=after):
+            after = page[-1].created_at, page[-1].id
+            for agent in page:
+                if agent.state == "on" and agent.kind == kind and await store.change(agent.id, rule):
+                    woken += 1
+        if woken:
+            self.woken.set()
+        return woken
+
+    async def hook(self, person: Principal, id: str, *, anew: bool = False) -> str:
+        """The secret that calls of its webhook are signed with, made when it is first asked for; `anew`: the one
+        before counts no more."""
+        def secret(agent: StandingAgent, _: StandingRun | None) -> StandingAgent:
+            if agent.kind != WebhookTrigger.kind:
+                raise StandingStateError("it has no webhook", fix="give it the trigger `webhook`")
+            return agent.model_copy(update={"hook": new_secret()}) if anew or agent.hook is None else agent
+
+        return str((await self._changed(person, id, secret)).hook)
+
+    async def called(self, id: str, headers: Mapping[str, str], body: bytes) -> bool | None:
+        """Somebody calls the webhook of a standing agent. None: nobody who may. False: it takes no call now. Else it
+        is looked at now, and runs when it can."""
+        agent = await (await self.store()).get(id)
+        if agent is None or agent.hook is None or WebhookTrigger.kind not in self.kinds or not is_signed(
+                agent.hook, headers, body, self.now()):
+            return None
+        taken = False
+
+        def rule(there: StandingAgent, _: StandingRun | None) -> Change:
+            nonlocal taken
+            watch = with_call(there.watch, headers["webhook-id"], body.decode("utf-8", "replace"))
+            taken = there.state == "on" and there.kind == WebhookTrigger.kind and watch is not None
+            return Change(there.model_copy(update={"watch": watch, "next_at": self.now()}) if taken else there)
+
+        await (await self.store()).change(id, rule)
+        if taken:
+            self.woken.set()
+        return taken
 
     async def remove(self, person: Principal, id: str) -> None:
         """With its runs and its news. The chat it worked in stays until its person deletes it."""
@@ -227,8 +375,33 @@ class Standing:
         """What the person was told, the newest first."""
         return await (await self.store()).news(person.hashed_id(), unseen=unseen, limit=limit, after=after)
 
-    async def seen(self, person: Principal, ids: Sequence[str] | None = None) -> int:
-        return await (await self.store()).seen(person.hashed_id(), self.now(), ids)
+    async def fewer(self, person: Principal, news: str, note: str = "") -> StandingAgent:
+        """They want fewer messages like this one. `note`: what is too much, in their words."""
+        about, after = None, None
+        while about is None and (page := await self.news(person, after=after)):
+            about, after = next((n for n in page if n.id == news), None), (page[-1].at, page[-1].id)
+        about = existing(about, f"news '{news}'")
+        line = NotWanted(id=news, text=" ".join(about.text.split())[:QUOTED], note=" ".join(note.split())[:QUOTED])
+
+        def rule(agent: StandingAgent, _: StandingRun | None) -> StandingAgent:
+            others = [n for n in agent.not_wanted if n.id != news]
+            if len(others) >= MOST_UNWANTED:
+                raise StandingError(f"it leaves out {MOST_UNWANTED} kinds of news already",
+                                    fix="take one back, or change what it does")
+            return agent.model_copy(update={"not_wanted": [*others, line], "script": None})
+
+        return await self._changed(person, about.agent, rule)
+
+    async def wanted_again(self, person: Principal, news: str) -> StandingAgent:
+        """They take that back."""
+        found = next((a for a in await self.every(person) if any(n.id == news for n in a.not_wanted)), None)
+        return await self._changed(person, existing(found, f"'{news}' among what is not wanted").id,
+                                   lambda a, _: a.model_copy(update={
+                                       "not_wanted": [n for n in a.not_wanted if n.id != news]}))
+
+    async def seen(self, person: Principal, ids: Sequence[str] | None = None, *, agent: str | None = None) -> int:
+        """They saw these, or all there is, or all of one agent."""
+        return await (await self.store()).seen(person.hashed_id(), self.now(), ids, agent=agent)
 
     # what is checked, and how one starts
 
@@ -242,6 +415,18 @@ class Standing:
 
     def trigger(self, agent: StandingAgent) -> Trigger:
         return trigger_of(agent.trigger, self.kinds)
+
+    def words(self, agent: StandingAgent) -> str:
+        """When it runs, and how deep it works then, as its person reads it."""
+        when, display = self.trigger(agent).words(self.keystone.display), self.keystone.display
+        return when if agent.depth in (None, NORMAL) else display.say(AT_DEPTH, when=when, depth=agent.depth)
+
+    def _otherwise(self, agent: StandingAgent) -> str:
+        """What a run that its person starts by hand waits for on other days: its goal may speak of it."""
+        try:
+            return f"Without that it runs by itself: {self.words(agent)}."
+        except StandingError:
+            return ""
 
     def _allowed(self, person: Principal, entry: str) -> None:
         entries = self.entries()
@@ -263,10 +448,13 @@ class Standing:
         trigger = trigger_of(draft.trigger, self.kinds)
         if (every := trigger.every()) is not None:
             self._often(every)
+        depth_named(self.keystone.builder.depths, draft.depth)
         id_, now = new_id(), self.now()
         return StandingAgent(id=id_, owner=person.hashed_id(), person=kept_person(person), name=name, goal=goal,
                              entry=entry, trigger=kept_trigger(trigger), tell=draft.tell, drafts=draft.drafts,
-                             repeat=draft.repeat, chat=f"standing-{id_}", created_at=now, updated_at=now)
+                             asks=draft.asks, repeat=draft.repeat, keep=draft.keep, depth=draft.depth,
+                             needs=checked_needs(draft.needs, self.checks), if_missing=draft.if_missing,
+                             chat=f"{CHAT_OF}{id_}", created_at=now, updated_at=now)
 
     def _often(self, every: Schedule) -> None:
         least = timedelta(minutes=self.config.min_minutes)
@@ -281,7 +469,8 @@ class Standing:
     async def look(self, agent: StandingAgent, person: PersonAgain, *, first: bool = False) -> Seen:
         """One look of its trigger, as its person."""
         return await self.trigger(agent).check(Look(
-            now=self.now(), seen={} if first else agent.watch, first=first, display=self.keystone.display,
+            now=self.now(), due=None if first else agent.due_at, seen={} if first else agent.watch, first=first,
+            display=self.keystone.display,
             pack=self.keystone.pack, services=self.keystone.services, person=lambda: person_for(agent, person),
             read=read_as(self.keystone, agent, person, self.now)))
 
@@ -298,30 +487,34 @@ class Standing:
             raise StandingError(f"what it would watch can't be read: {described(exc)}") from exc
         return agent.model_copy(update={"watch": seen.seen, "next_at": seen.next_at}), seen
 
-    async def _started(self, agent: StandingAgent, person: Principal) -> StandingAgent:
+    async def _started(self, agent: StandingAgent, person: Principal, *, on: bool = False) -> StandingAgent:
         """The agent as it goes to work: looked at once, by a person who can be had again when they are away."""
         kept = kept_person(person)
         again = await self.rules.person(kept)
         if again is None or again.hashed_id() != agent.owner:
             raise StandingError("this app can't read your data while you are away, so nothing can run for you then",
                                 fix="the app's auth provider needs `again(person)`, which gives a fresh sign-in")
-        agent, seen = await self._first(agent, person)
+        agent, seen = (agent.model_copy(update={"next_at": self.now()}), Seen(next_at=None)) if on else \
+            await self._first(agent, person)
         return agent.model_copy(update={
-            "state": "on", "paused": None, "person": kept, "failures": 0, "trouble": None, "updated_at": self.now(),
+            "state": "on", "paused": None, "person": kept, "due_at": None, "failures": 0,
+            "trouble": None, "updated_at": self.now(),
             "warnings": [seen.note] if seen.note else []})
 
     async def _restarted(self, person: Principal, agent: StandingAgent, fits: Callable[[StandingAgent], bool],
-                         changes: Mapping[str, Any]) -> StandingAgent:
-        """Set to work, or to work in another way, from now on."""
+                         changes: Mapping[str, Any], *, on: bool = False) -> StandingAgent:
+        """Set to work, or to work in another way, from now on; `on`: from where it stood, if its trigger can."""
         self._allowed(person, agent.entry)
-        ready = await self._started(agent, person)
+        ready = await self._started(agent, person, on=on and self.trigger(agent).catches_up)
         new = {k: getattr(ready, k) for k in ("state", "paused", "person", "failures", "trouble", "watch", "next_at",
-                                              "updated_at", "warnings")} | dict(changes)
+                                              "due_at", "updated_at", "warnings")} | dict(changes)
 
         def rule(now: StandingAgent, run: StandingRun | None) -> Change:
             if not fits(now):
                 raise StandingStateError("it was changed meanwhile")
-            waits = run.model_copy(update={"ready_at": self.now()}) if run and not run.working else None
+            if known := now.watch.get("ids"):  # a call that came before is still known when it is sent again
+                new["watch"] = {**new["watch"], "ids": known}
+            waits = run.model_copy(update={"ready_at": self.now()}) if run and run.started_at is None else None
             return Change(now.model_copy(update=new), waits)
 
         return (await self._change(person, agent.id, rule, most=self.config.max_per_person)).agent
@@ -341,12 +534,12 @@ class Standing:
         await (store := await self.store()).leave_chat(thread)
         if (found := await self.of_chat(thread)) is not None:
             await store.change(found.id, lambda a, _: Change(a.model_copy(
-                update={"chat": f"standing-{a.id}-{uuid.uuid4().hex[:6]}"})))
+                update={"chat": f"{CHAT_OF}{a.id}-{uuid.uuid4().hex[:6]}"})))
 
     async def of_chat(self, thread: str) -> StandingAgent | None:
         """The standing agent whose own chat a stored one is."""
         chat = public_thread(thread)
-        if not chat.startswith("standing-"):
+        if not chat.startswith(CHAT_OF):
             return None
         found = await (await self.store()).get(chat.split("-")[1])
         return found if found is not None and (found.owner, found.chat) == (owner_of(thread), chat) else None

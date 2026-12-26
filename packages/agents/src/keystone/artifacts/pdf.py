@@ -228,6 +228,11 @@ def _table(content: TableContent, font: Font, style: dict[str, ParagraphStyle], 
     head = [Paragraph(escape(c.label), ParagraphStyle(f"head-{k}", parent=style[k], fontName=font.bold))
             for c, k in zip(grid.columns, kinds, strict=True)]
     rows = [[Paragraph(escape(text), style[k]) for text, k in zip(row, kinds, strict=True)] for row in grid.shown]
+    last = []
+    if content.remark:  # a row of the table, so that it never stands alone on the next page
+        rows.append([Paragraph(escape(content.remark), style["small"]), *[""] * (len(kinds) - 1)])
+        last = [("SPAN", (0, -1), (-1, -1)), ("LINEBELOW", (0, -1), (-1, -1), 0, HexColor("#ffffff")),
+                ("NOSPLIT", (0, -2), (-1, -1))]
     widths = column_widths(content, font, width, CELL, 12)
     made: list[Flowable] = [CondPageBreak(BELOW_HEADING)]
     if content.title:
@@ -236,6 +241,5 @@ def _table(content: TableContent, font: Font, style: dict[str, ParagraphStyle], 
         ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, 0), 0.9, HexColor(SOFT)),
         ("LINEBELOW", (0, 1), (-1, -1), 0.4, HexColor(GRID)), ("LEFTPADDING", (0, 0), (-1, -1), 6),
         ("RIGHTPADDING", (0, 0), (-1, -1), 6), ("TOPPADDING", (0, 0), (-1, -1), 3.5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
-    made.append(Paragraph(escape(content.remark), style["small"]) if content.remark else Spacer(0, 2))
-    return [*made, Spacer(0, 8)]
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4), *last]))
+    return [*made, Spacer(0, 10)]

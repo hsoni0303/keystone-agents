@@ -34,6 +34,17 @@ class Seen(BaseModel):
     """None: all."""
 
 
+async def _since[T: Told](last: Place, read: Callable[..., Awaitable[list[T]]]) -> list[T]:
+    """All that came after a place, the oldest first, however many pages it is."""
+    found: list[T] = []
+    while page := await read(after=(found[-1].at, found[-1].id) if found else None):
+        fresh = [one for one in page if (one.at, one.id) > last]
+        found += fresh
+        if len(fresh) < len(page):
+            break
+    return found[::-1]
+
+
 def told_stream[T: Told](request: Request, after: str | None, read: Callable[..., Awaitable[list[T]]],
                          told: Callable[[list[T]], Awaitable[list[Event]]], now: Callable[[], datetime]
                          ) -> StreamingResponse:
@@ -48,7 +59,7 @@ def told_stream[T: Told](request: Request, after: str | None, read: Callable[...
             last = (newest[0].at, newest[0].id) if newest else (now(), "")
         quiet = 0
         while not runs.stopping:
-            fresh = [one for one in reversed(await read()) if (one.at, one.id) > last]
+            fresh = await _since(last, read)
             for one, event in zip(fresh, await told(fresh), strict=True):
                 last = (one.at, one.id)
                 yield f"id: {cursor(*last)}\n" + encoder.encode(as_custom(event))

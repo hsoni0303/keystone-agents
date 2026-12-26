@@ -19,6 +19,7 @@ from typing import Any, Literal
 from pydantic import ConfigDict, Field
 
 from keystone.core.plugins import ImplSpec
+from keystone.core.specparts import CheckMode
 from keystone.core.strict import Strict
 
 PALETTE = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
@@ -33,6 +34,9 @@ class Theme(_Config):
     accent: str = Field(default="#1757ac", pattern=r"^#[0-9a-fA-F]{6}$", description="colour of headings and rules")
     palette: list[str] = Field(default_factory=lambda: list(PALETTE), min_length=1, max_length=8, description=(
         "colours of a chart's series, in order; neighbours must be told apart by colour-blind readers too"))
+    gain: str = Field(default="#00805a", pattern=r"^#[0-9a-fA-F]{6}$", description=(
+        "colour of a chart's bars above zero, for columns that the pack's labels.yaml calls `signed`"))
+    loss: str = Field(default="#cf3f4f", pattern=r"^#[0-9a-fA-F]{6}$", description="and of those below zero")
     font: str | None = Field(default=None, description=(
         "a TrueType file for all text (default: one found on this machine that covers most scripts of Europe)"))
     bold_font: str | None = Field(default=None, description="its bold cut")
@@ -59,6 +63,10 @@ class ArtifactsConfig(_Config):
     effort: Literal["low", "medium", "high"] | None = Field(default=None, description=(
         "how hard that model thinks; `low` is faster (default: as its own settings say)"))
     attempts: int = Field(default=3, ge=0, description="how often a draft is sent back before it is given up")
+    checks: dict[str, CheckMode] = Field(default_factory=dict, description=(
+        "checks each draft goes through besides ours, by name, such as one of your own: `send_back`, `log` or `off`"))
+    guide: str | None = Field(default=None, description=(
+        "what everyone who writes a file is told, whatever its kind: your house style"))
     max_rows: int = Field(default=100_000, ge=1, description="rows of one exported list")
     theme: Theme = Field(default_factory=Theme, description="colours, fonts and paper")
     brand: Brand = Field(default_factory=Brand, description="whose files they are")

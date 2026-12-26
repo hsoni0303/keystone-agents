@@ -42,7 +42,7 @@ _Data as of 24 Dec 2026 08:00 UTC._
 
 - **`ask`** is answered as the person, with nobody there: the agent changes nothing and asks nothing, and its figures are checked as everywhere. The brief has how the answer begins; the whole of it is in `last.parts[].whole`. It costs one run for each person and day.
 - **`only_changed`** leaves the section out while nothing its answer rests on is another than in the last brief that had it. Code compares what was read, not the words.
-- **`code`** gives a function of the person and of `look` (`since`, `now`, `zone`, `display`):
+- **`code`** gives a function of the person and of `look` (`since`, `now`, `zone`, `display`; `preferences`: what [the person set](preferences.md), by name; `names`: the sections this brief has, so that two don't say the same):
 
   ```python
   def make():
@@ -65,9 +65,12 @@ _Data as of 24 Dec 2026 08:00 UTC._
 
 `empty` says what comes on a day with nothing to say: `nothing` (the default), or one `line` that says so.
 
+**In a chat.** Give an agent the tool `morning_brief`, and "send me an overview every workday at 8:45" is enough. The person is asked once. It also switches the brief off, or says whether one comes.
+
 ## Good to know
 
 - The time is on the person's own clock (`timezone` in [what a person sets](preferences.md)), and stays there when clocks change or they move.
+- `every: workday` passes over the `weekend` and the `closed` days in the pack's `calendar.yaml`: `closed: [2026-12-25]`, or `{impl: "myapp.days:make"}` where `make()` gives `(date) -> bool`.
 - One a day at most, however they change its time, and with several servers. A server that was away sends it late on the same day, never on the next.
 - It comes in quiet hours too, since they chose its time. `notices.breaks_through: []` changes that.
 - Who is signed out still gets what is kept here of their own. Sections of yours then say that they must sign in.

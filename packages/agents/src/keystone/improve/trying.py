@@ -170,6 +170,7 @@ class Bench:
 async def improve(bench: Bench, *, writer: Writer | None = None,
                   tried: Callable[[Try], None] | None = None) -> Improvement:
     """Find lessons that make the agent better. `tried` is called with each as it was tried."""
+    await bench.keystone.prepare()  # the tools of MCP servers are listed only then
     writer = writer or bench.writer()
     lessons, tries = list(bench.spec.lessons), list[Try]()
     now = await bench.look(lessons)

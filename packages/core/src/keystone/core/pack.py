@@ -4,6 +4,9 @@ features that need it, with the reason recorded."""
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from datetime import date, datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
@@ -12,7 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from keystone.core import yamlio
 from keystone.core.display import Display
 from keystone.core.errors import ConfigError, Location, Problem
+from keystone.core.plugins import ImplSpec, build_impl
 from keystone.core.requests.kinds import RequestKinds
+from keystone.core.said import PackWords
+from keystone.core.standing.schedule import Schedule
 from keystone.core.strict import Strict
 from keystone.core.units import is_known
 from keystone.core.weekdays import WEEKDAYS, WEEKEND, Weekday
@@ -50,7 +56,8 @@ class ListDecl(Strict):
 
 
 class Identity(Strict):
-    """A reconciliation identity: `sum` of a list's column equals another figure, `when` scopes match."""
+    """A reconciliation identity: `sum` of a list's column equals another figure. `when`: which argument of its
+    tool (left) has to be the same as which of the other tool (right)."""
 
     sum: str
     equals: str
@@ -115,7 +122,21 @@ class Calendar(Strict):
     week_start: Weekday = "monday"
     weekend: tuple[Weekday, ...] = WEEKEND
     """The days nobody works: a schedule for workdays passes over them. Empty: every day is a working day."""
+    closed: tuple[date, ...] | ImplSpec = ()
+    """Other days on which nobody works, holidays: the days, or `{impl: pkg.mod:make}` where `make()` gives
+    `(date) -> bool`. A schedule for workdays passes over them too."""
     timezone: str = "UTC"
+
+    @cached_property
+    def _asks_closed(self) -> Callable[[date], bool]:
+        return build_impl(self.closed) if isinstance(self.closed, ImplSpec) else frozenset(self.closed).__contains__
+
+    def is_closed(self, day: date) -> bool:
+        return bool(self._asks_closed(day))
+
+    def next(self, every: Schedule, after: datetime) -> datetime:
+        """When a schedule is due after a moment, on these working days."""
+        return every.next(after, self.weekend, self.is_closed)
 
     @field_validator("weekend")
     @classmethod
@@ -128,6 +149,10 @@ class Calendar(Strict):
 class ColumnLabel(Strict):
     label: str | None = None
     values: dict[str, str] = Field(default_factory=dict)
+    signed: bool = False
+    """A gain or a loss: a chart's bars show it with its sign, in the colour of either."""
+    explain: bool = False
+    """Not known to every reader: a workbook's first sheet says what it means."""
 
 
 class Labels(Strict):
@@ -218,6 +243,7 @@ FILES: dict[str, tuple[str, type[BaseModel]]] = {
     "data_rules.yaml": ("data rules (masters, resolve, labels)", DataRules),
     "figures.yaml": ("figure rules (typed-figure exceptions, tolerance)", FigureRules),
     "requests.yaml": ("kinds of request (draft_request)", RequestKinds),
+    "words.yaml": ("what is heard in other languages than English", PackWords),
 }
 
 
@@ -235,6 +261,7 @@ class Pack(BaseModel):
     data_rules: DataRules = Field(default_factory=DataRules)
     figures: FigureRules = Field(default_factory=FigureRules)
     requests: RequestKinds = Field(default_factory=RequestKinds)
+    words: PackWords = Field(default_factory=PackWords)
     prompts: dict[str, str] = Field(default_factory=dict)
     skills: list[Path] = Field(default_factory=list)
     off: dict[str, str] = Field(default_factory=dict)

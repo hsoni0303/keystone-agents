@@ -6,6 +6,7 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from keystone.core.containers import DockerConfig
 from keystone.core.plugins import ImplSpec
 from keystone.core.strict import Strict
 
@@ -24,16 +25,6 @@ class Profile(Strict):
                            "two cores of the machine")
     timeout_s: int = Field(default=1_800, ge=10, description="a data task is told to hand in when three quarters of "
                            "it are gone, and starts no step after nine tenths")
-
-
-class DockerConfig(Strict):
-    binary: str = Field(default="docker", description="`docker`, or `podman`")
-    runtime: str | None = Field(default=None, description="`runsc` (gVisor) puts a second kernel between the code and "
-                                "the host: use it when people outside your team can reach the agent")
-
-    def program(self) -> list[str]:
-        """How the program is called so that it works on the machine the containers run on."""
-        return [self.binary]
 
 
 class SandboxDocker(DockerConfig):

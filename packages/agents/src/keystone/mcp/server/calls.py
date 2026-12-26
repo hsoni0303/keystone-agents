@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from pydantic import BaseModel
@@ -98,7 +98,10 @@ class Calls:
         if rule is not None and caller.partition is not None and op.param(rule.param) is not None:
             checked[rule.param] = caller.partition
         if op.paged:
-            checked[self.config.paging.limit_param] = limit + 1
+            most = getattr(op.param(self.config.paging.limit_param), "schema_", {}).get("maximum")
+            asked = limit + 1 if most is None else min(limit + 1, int(most))
+            checked[self.config.paging.limit_param] = asked
+            cut = replace(cut, full=asked if asked <= limit else None)
         batch = op.facts.batch
         values = checked.get(batch.argument) if batch else None
         if batch and isinstance(values, list):
@@ -115,6 +118,8 @@ class Calls:
         return bearer(caller.bearer) | ({CORRELATION_HEADER: caller.correlation} if caller.correlation else {})
 
     async def _one(self, op: Operation, args: dict[str, Any], caller: Caller, cut: Cut) -> Outcome:
+        if odd := [p.name for p in op.params if p.where == "path" and str(args.get(p.name, "-")) in ("", ".", "..")]:
+            return Outcome(refusal=f"{', '.join(odd)}: this would name another address")
         async with self.slots:
             status, body, traced = await self.upstream.read(op, args, self._headers(caller))
         if status >= 400:
